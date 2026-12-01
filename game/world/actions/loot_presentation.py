@@ -1,9 +1,10 @@
 """공개 전리품의 표시와 회수 문법을 안정 참조와 별도로 계산한다."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import time
 
 from world.actions.loot_resolution import (
+    LootSelectionReads,
     entry_records,
     make_invocation,
     read_loot_rights,
@@ -93,6 +94,7 @@ class _LootDisplay:
     obscured: bool
     party: object
     recipients: dict
+    _selection_reads: LootSelectionReads | None = field(default=None, init=False)
 
     def selections(self, sources):
         return [(source, entry) for source in sources
@@ -103,11 +105,13 @@ class _LootDisplay:
         from world.actions.loot_resolution import select_loot
         from world.rules import RuleError
 
+        if self._selection_reads is None:
+            self._selection_reads = LootSelectionReads({record.reference: record for record in self.selection_records})
         try:
             actual, count = select_loot(
                 self.caller, text, now=self.now, sources=self.sources, entries=self.entries,
                 records=self.selection_records, accessible=self.accessible,
-                party=self.party, recipients=self.recipients,
+                party=self.party, recipients=self.recipients, reads=self._selection_reads,
             )
         except RuleError:
             return False
