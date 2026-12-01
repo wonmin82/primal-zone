@@ -1,6 +1,7 @@
 """기존 후치형 Loot 문법을 실제 Source와 영속 Entry 참조로 확정한다."""
 
 import base64
+from dataclasses import dataclass, field
 from secrets import token_hex
 from time import time  # noqa: F401 -- 테스트와 실행 Adapter가 공유하는 관찰 시각
 
@@ -232,43 +233,87 @@ def _source_ids(sources, selector):
     return source_ids
 
 
-def _item_index_candidates(records, name):
-    """현재 실물과 독립적으로 정식 이름 우선 및 고유 Group을 확정한다."""
+def _catalog_identity_groups(key):
     from world.content import ITEMS
     from world.targets import normalized
 
-    key = normalized(name)
     identities = {identity for identity, definition in ITEMS.items() if normalized(definition["name"]) == key}
     if not identities:
         identities = {identity for identity, definition in ITEMS.items()
                       if key in {normalized(value) for value in (identity, *definition.get("aliases", ()))}}
     groups = {ITEMS[identity].get("selection_group_id") or f"item:{identity}" for identity in identities}
+    return frozenset(identities), frozenset(groups)
+
+
+def _item_index_candidates(records, name, catalog=None):
+    """현재 실물과 독립적으로 정식 이름 우선 및 고유 Group을 확정한다."""
+    from world.targets import normalized
+
+    key = normalized(name)
+    if catalog is None:
+        identities, groups = _catalog_identity_groups(key)
+    else:
+        if key not in catalog:
+            catalog[key] = _catalog_identity_groups(key)
+        identities, groups = catalog[key]
     if len(groups) != 1:
         raise LootUnavailable()
     return [record for record in records if record.group_id in groups and record.definition_id in identities]
 
 
+@dataclass
+class LootSelectionReads:
+    """Derived selection inputs owned by one loot presentation snapshot."""
+
+    by_ref: dict
+    scopes: dict = field(default_factory=dict)
+    catalog: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _LootScope:
+    matches: tuple
+    accessible: frozenset
+    visible: tuple
+    known_names: tuple
+    literal_names: tuple
+
+
+def _read_scope(caller, source_ids, entries, by_ref, accessible, *, now, party, recipients):
+    from typeclasses.loot import can_take_entry
+    from world.currency import currency_names
+
+    matches = [(pk, entry, ref) for pk in source_ids for entry, ref in entries.get(pk, ())]
+    if accessible is None:
+        accessible = frozenset({ref for _, entry, ref in matches if can_take_entry(
+            entry.as_entry(), caller, now, party=party, recipients=recipients)})
+    visible_refs = {ref for _, _, ref in matches if ref in accessible}
+    visible = [record for ref, record in by_ref.items() if ref in visible_refs]
+    names = {name: None for record in visible for name in (record.name, *record.aliases)}
+    names.update(dict.fromkeys(currency_names()))
+    return _LootScope(tuple(matches), accessible, tuple(visible), tuple(names),
+                      tuple({record.name: None for record in visible}))
+
+
 def select_loot(caller, args, *, now, sources, entries, records, accessible=None, parts=None,
-                party=None, recipients=None):
+                party=None, recipients=None, reads=None):
     """현재 Source와 Entry Snapshot에서 효과 없이 전체 선택과 수량을 계산한다."""
     from typeclasses.loot import can_take_entry
     from world.actions.schema import ReferenceKind
-    from world.currency import currency_names, currency_request
+    from world.currency import currency_request
     from world.targets import Mode, loot_parts, loot_request, matching_records
 
     query, source_selector = loot_parts(args) if parts is None else parts
-    source_ids = _source_ids(sources, source_selector)
-    matches = [(pk, entry, ref) for pk in source_ids for entry, ref in entries.get(pk, ())]
-    by_ref = {record.reference: record for record in records}
-    if accessible is None:
-        accessible = {ref for _, entry, ref in matches if can_take_entry(
-            entry.as_entry(), caller, now, party=party, recipients=recipients)}
-    selected_refs = {ref for _, _, ref in matches}
-    scoped = [record for ref, record in by_ref.items() if ref in selected_refs]
-    visible = [record for record in scoped if record.reference in accessible]
-    request = loot_request(query, source_selector,
-                           [name for record in visible for name in (record.name, *record.aliases)] + list(currency_names()),
-                           literal_names=[record.name for record in visible])
+    by_ref = {record.reference: record for record in records} if reads is None else reads.by_ref
+    scope = reads.scopes.get(source_selector) if reads is not None else None
+    if scope is None:
+        source_ids = _source_ids(sources, source_selector)
+        scope = _read_scope(caller, source_ids, entries, by_ref, accessible,
+                           now=now, party=party, recipients=recipients)
+        if reads is not None:
+            reads.scopes[source_selector] = scope
+    matches, accessible, visible = scope.matches, scope.accessible, scope.visible
+    request = loot_request(query, source_selector, scope.known_names, literal_names=scope.literal_names)
     selector = request.target
     currency = None if selector.exact else currency_request(selector)
     if selector.exact or (selector.name, selector.mode) != ("전리품", Mode.ALL):
@@ -280,7 +325,7 @@ def select_loot(caller, args, *, now, sources, entries, records, accessible=None
         if currency:
             selector = replace(selector, name="보급칩")
         elif selector.mode == Mode.INDEX and not selector.exact:
-            visible = _item_index_candidates(visible, selector.name)
+            visible = _item_index_candidates(visible, selector.name, reads.catalog if reads is not None else None)
         selected = {record.reference for record in matching_records(visible, selector)}
         matches = [(pk, entry, ref) for pk, entry, ref in matches if ref in selected]
     if selector.mode != Mode.ALL:

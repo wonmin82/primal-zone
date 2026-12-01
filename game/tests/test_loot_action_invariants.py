@@ -368,6 +368,45 @@ class LootActionInvariantTests(NativeLootTest):
                 item.refresh_from_db()
                 self.assertEqual((item.quantity, item.owner_object_id), (expected, self.source.pk))
 
+    def test_presented_command_tracks_catalog_changes_and_dispatches_exact_reference(self):
+        from world.content import ITEMS
+
+        item = self.loot_item(quantity=3)
+        conflict = deepcopy(ITEMS[item.definition_id])
+        conflict["name"] = "계측용 별도 품목"
+        conflict["selection_group_id"] = "test:loot-conflict"
+
+        def observe(*, exact):
+            row, = source_controls(self.char1, 100)[self.source.pk]["loot"]
+            command = row["take_command"]
+            self.assertTrue(command.endswith(" 가져"))
+            query = command.removesuffix(" 가져")
+            self.assertEqual(query.split("에서 ", 1)[1].startswith('"'), exact)
+            invocation = self.invocation(query)
+            actual = self.payload(invocation)
+            expected = row["action"]
+            self.assertEqual(actual["action_id"], expected["action_id"])
+            self.assertEqual(actual["variant"], expected["variant"])
+            self.assertEqual(actual["roles"], expected["roles"])
+            self.assertEqual(actual["roles"]["subject"], [reference_json(descriptor(item).reference)])
+            self.assertEqual(actual["arguments"]["quantity"], expected["arguments"]["quantity"])
+            return command, invocation
+
+        original, _ = observe(exact=False)
+        with patch.dict(ITEMS, {"loot_conflicting_definition": conflict}):
+            self.assertEqual(observe(exact=False)[0], original)
+            conflict["name"] = ITEMS[item.definition_id]["name"]
+            _, exact_invocation = observe(exact=True)
+            identity = item.definition_id
+            conflict["selection_group_id"] = ITEMS[identity].get("selection_group_id") or f"item:{identity}"
+            self.assertEqual(observe(exact=False)[0], original)
+            conflict["selection_group_id"] = "test:loot-conflict"
+            observe(exact=True)
+        self.assertEqual(observe(exact=False)[0], original)
+        self.assertEqual(self.run_action(exact_invocation).status, ResultStatus.SUCCESS)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 2)
+
     def test_public_loot_payload_excludes_internal_rights_and_keeps_zero_share_trigger(self):
         from base64 import b85decode
 
