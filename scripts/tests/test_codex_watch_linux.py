@@ -1,5 +1,7 @@
 """Linux 소유 프로세스의 관측 불가, PID 재사용 및 회수 경계를 검증한다."""
 
+import errno
+import json
 import os
 import subprocess
 import sys
@@ -43,6 +45,23 @@ class LinuxOwnershipTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "PID 네임스페이스"):
                 tree.prepare(time.monotonic() + 1)
             open_pidfd.assert_not_called()
+
+    def test_denied_pidfd_preflight_starts_no_command(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work).resolve()
+            execution = watch.Execution(directory, {"repository": work, "timeout": 5})
+            execution.tree = watch.LinuxTree()
+            pid = str(os.getpid())
+            with patch.object(watch.sys, "platform", "linux"), \
+                    patch.object(os, "readlink", return_value=pid), \
+                    patch.object(Path, "read_bytes", return_value=f"NSpid:\t{pid}\n".encode()), \
+                    patch.multiple(os, P_PIDFD=3, pidfd_open=Mock(side_effect=PermissionError), create=True), \
+                    patch.object(watch.signal, "pidfd_send_signal", create=True), \
+                    patch.object(watch.subprocess, "Popen") as spawn:
+                with self.assertRaises(PermissionError):
+                    execution.run(["fixture"], capture=True)
+            spawn.assert_not_called()
+            self.assertIsNone(execution.process)
 
     def test_initial_identity_unavailable_stays_unverified(self):
         tree = watch.LinuxTree()
@@ -135,6 +154,36 @@ class LinuxOwnershipTests(unittest.TestCase):
             self.assertFalse(tree.cleanup(process, time.monotonic() + 0.035))
             enroll.assert_not_called()
             terminate.assert_not_called()
+
+    def test_query_captures_only_historical_ownership_before_disposing_pidfds(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work).resolve()
+            execution = watch.Execution(directory, {"repository": work, "timeout": 5}, diagnose_cleanup=True)
+            execution.process = Mock(pid=123, returncode=0)
+            tree = execution.tree = watch.LinuxTree()
+            tree.known = {124: ("100", 17)}
+            tree.excluded = {126: 18}
+            failure = OSError(errno.EACCES, "private token=secret")
+            with patch.object(tree, "cleanup", side_effect=OSError(errno.EIO, "private output")), \
+                    patch.object(watch.os, "close") as close:
+                def verify_record_written(_):
+                    self.assertIsNotNone(execution.cleanup_diagnostic)
+                close.side_effect = verify_record_written
+                with self.assertRaises(OSError):
+                    execution.cleanup(failure)
+            self.assertFalse(execution.cleanup_verified)
+            self.assertEqual({call.args[0] for call in close.call_args_list}, {17, 18})
+            self.assertEqual(tree.known, {})
+            report = execution.cleanup_diagnostic
+            raw = json.dumps(report).encode()
+            self.assertEqual(report["direct_child"], {"pid": 123, "popen_returncode": 0})
+            self.assertEqual(report["enrolled_linux_processes"], [{"pid": 124, "starttime": "100"}])
+            self.assertEqual(report["remaining_processes"], "UNVERIFIED")
+            self.assertFalse(report["cleanup_verified"])
+            self.assertEqual(report["cleanup_error"], {"type": "OSError", "errno": errno.EIO})
+            self.assertEqual(report["execution_error"]["errno"], errno.EACCES)
+            self.assertNotIn(b"secret", raw)
+            self.assertNotIn(b"private output", raw)
 
     def test_failed_cleanup_keeps_reservation_and_prevents_success(self):
         directory = MagicMock()

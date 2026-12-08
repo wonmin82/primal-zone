@@ -675,7 +675,8 @@ class MacGroup:
 
 
 class Execution:
-    def __init__(self, directory, request, windows_job=None, *, honour_cancel=True, gate_windows=False):
+    def __init__(self, directory, request, windows_job=None, *, honour_cancel=True, gate_windows=False,
+                 diagnose_cleanup=False):
         self.directory, self.request, self.windows_job = directory, request, windows_job
         self.deadline = time.monotonic() + request["timeout"]
         self.process = None
@@ -686,6 +687,8 @@ class Execution:
         self.mac_group = None
         self.gate_windows = gate_windows
         self.cleanup_remaining = 15.0
+        self.diagnose_cleanup = diagnose_cleanup
+        self.cleanup_diagnostic = None
 
     def check_cancel(self):
         if self.honour_cancel and (self.directory / "cancel").exists():
@@ -696,7 +699,28 @@ class Execution:
         if time.monotonic() >= self.deadline:
             raise StopRequested("TIMED_OUT")
 
-    def cleanup(self):
+    def unverified_cleanup(self, process, deadline, cause, cleanup_error):
+        """과거 관측과 미확인 범위만 남긴다. 추적 핸들을 사용해 새 조회를 시작하지 않는다."""
+        return {
+            "execution_id": self.directory.name,
+            "repository": self.request["repository"],
+            "platform": sys.platform,
+            "cleanup_verified": False,
+            "cleanup_deadline_reached": time.monotonic() >= deadline,
+            "execution_error": diagnostic_error(cause),
+            "cleanup_error": diagnostic_error(cleanup_error),
+            "direct_child": None if process is None else {
+                "pid": process.pid, "popen_returncode": process.returncode,
+            },
+            "enrolled_linux_processes": [] if self.tree is None else [
+                {"pid": pid, "starttime": identity}
+                for pid, (identity, _) in self.tree.known.items()
+            ],
+            "remaining_processes": "UNVERIFIED",
+        }
+
+
+    def cleanup(self, cause=None):
         if not self.cleanup_verified:
             return False
         if self.mac_group is None and self.process is None:
@@ -704,6 +728,8 @@ class Execution:
         started = time.monotonic()
         deadline = started + self.cleanup_remaining
         self.cleanup_verified = False
+        process = self.mac_group.process if self.mac_group is not None and self.diagnose_cleanup else self.process
+        cleanup_error = None
         try:
             if self.mac_group is not None:
                 self.cleanup_verified = self.mac_group.cleanup(deadline)
@@ -718,19 +744,25 @@ class Execution:
                     self.last_exit_code = self.process.returncode
                     self.cleanup_verified = True
             elif self.tree is not None:
-                try:
-                    self.cleanup_verified = self.tree.cleanup(self.process, deadline)
-                    self.last_exit_code = self.process.returncode
-                finally:
-                    self.tree.dispose()
+                self.cleanup_verified = self.tree.cleanup(self.process, deadline)
+                self.last_exit_code = self.process.returncode
             if self.cleanup_verified and self.process is not None:
                 for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
                     if stream is not None:
                         stream.close()
                 self.process = None
             return self.cleanup_verified
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            cleanup_error = error
+            raise
         finally:
-            self.cleanup_remaining = max(0, self.cleanup_remaining - (time.monotonic() - started))
+            try:
+                if self.diagnose_cleanup and not self.cleanup_verified:
+                    self.cleanup_diagnostic = self.unverified_cleanup(process, deadline, cause, cleanup_error)
+            finally:
+                if self.tree is not None:
+                    self.tree.dispose()
+                self.cleanup_remaining = max(0, self.cleanup_remaining - (time.monotonic() - started))
 
     def run(self, args, *, capture=False):
         self.check()
@@ -781,21 +813,27 @@ class Execution:
                         break
                     except subprocess.TimeoutExpired:
                         continue
-            except BaseException:
-                self.cleanup()
+            except BaseException as error:
+                self.cleanup(error)
                 raise
             if not self.cleanup():
                 raise RuntimeError("소유 자식 프로세스 정리를 확인하지 못했습니다.")
             return code, stdout or b"", stderr or b""
 
     def run_mac(self, args, *, capture=False):
-        # Supervisor는 명령 종료 뒤에도 pipe를 보유하므로 capture는 소유 파일로 읽는다.
+        # Supervisor가 보유하는 출력 핸들은 파이프 대신 파일을 사용한다.
         token = uuid.uuid4().hex
         stdout_path, stderr_path = self.directory / (token + ".stdout"), self.directory / (token + ".stderr")
         group = None
         try:
-            with (stdout_path if capture else self.directory / "output.log").open("ab") as output, (
-                    stderr_path.open("ab") if capture else contextlib.nullcontext(subprocess.STDOUT)) as error:
+            with contextlib.ExitStack() as streams:
+                if capture and self.diagnose_cleanup:
+                    # 조회 응답은 실패 경계 보존 시에도 이름 있는 파일로 남기지 않는다.
+                    output = streams.enter_context(tempfile.TemporaryFile(dir=self.directory))
+                    error = streams.enter_context(tempfile.TemporaryFile(dir=self.directory))
+                else:
+                    output = streams.enter_context((stdout_path if capture else self.directory / "output.log").open("ab"))
+                    error = streams.enter_context(stderr_path.open("ab")) if capture else subprocess.STDOUT
                 self.check()
                 group = self.mac_group = MacGroup(self.directory, self.request, args, output, error,
                                                   deadline=self.deadline, honour_cancel=self.honour_cancel)
@@ -812,9 +850,15 @@ class Execution:
                             self.last_exit_code = code
                             break
                         time.sleep(0.02)
-                finally:
-                    if not self.cleanup():
-                        raise RuntimeError("macOS 소유 Process Group 정리 미확인")
+                except BaseException as failure:
+                    self.cleanup(failure)
+                    raise
+                if not self.cleanup():
+                    raise RuntimeError("macOS 소유 Process Group 정리 미확인")
+                if capture and self.diagnose_cleanup:
+                    output.seek(0)
+                    error.seek(0)
+                    return code, output.read(), error.read()
             return code, stdout_path.read_bytes() if capture else b"", stderr_path.read_bytes() if capture else b""
         finally:
             if capture and self.cleanup_verified:
@@ -863,6 +907,18 @@ def snapshot(execution, deadline=None):
                            checkout_identity=request["checkout_identity"])
 
 
+def diagnostic_error(error):
+    """오류 문자열에는 명령 인자나 외부 응답이 들어갈 수 있다."""
+    if error is None:
+        return None
+    value = {"type": type(error).__name__}
+    if isinstance(error, OSError) and type(error.errno) is int:
+        value["errno"] = error.errno
+    if isinstance(error, StopRequested):
+        value["state"] = error.state
+    return value
+
+
 @contextlib.contextmanager
 def auxiliary_execution(request, deadline):
     """접수 및 조회에도 동일한 자손 정리 경계를 사용한다."""
@@ -878,6 +934,7 @@ def auxiliary_execution(request, deadline):
     windows_job = None
     execution = None
     restore_subreaper = False
+    failure = None
     try:
         if sys.platform.startswith("linux") and subreaper_setting() is False:
             enable_subreaper()
@@ -885,19 +942,34 @@ def auxiliary_execution(request, deadline):
         elif os.name == "nt":
             windows_job = WindowsJob(assign_self=False)
         execution = Execution(directory, {**request, "job_id": uuid.uuid4().hex, "timeout": 30},
-                              windows_job, honour_cancel=False, gate_windows=windows_job is not None)
+                              windows_job, honour_cancel=False, gate_windows=windows_job is not None,
+                              diagnose_cleanup=True)
         execution.deadline = deadline
         yield execution
+    except BaseException as error:
+        failure = error.__context__ or error
+        raise
     finally:
         try:
-            if execution is not None and not execution.cleanup():
-                raise RuntimeError(f"조회 자원 정리 미확인. 실행 경계 기록: {directory}")
+            try:
+                if execution is not None and not execution.cleanup(failure):
+                    raise RuntimeError("소유 자원 정리를 확인하지 못했습니다.")
+            finally:
+                if windows_job:
+                    windows_job.close()
+                if restore_subreaper:
+                    subreaper_setting(False)
             shutil.rmtree(directory)
-        finally:
-            if windows_job:
-                windows_job.close()
-            if restore_subreaper:
-                subreaper_setting(False)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            if execution is not None and execution.cleanup_diagnostic is not None:
+                try:
+                    atomic_json(directory / "cleanup.json", execution.cleanup_diagnostic)
+                except OSError:
+                    # 파일 기록 실패와 무관하게 조회는 비성공이며 경로를 안내한다.
+                    pass
+            original = f" 원래 오류 유형: {type(failure).__name__}." if failure is not None else ""
+            raise RuntimeError(f"조회 자원 정리 미확인 ({type(error).__name__}).{original} "
+                               f"실행 경계 기록: {directory}") from error
 
 
 def result_target(request):

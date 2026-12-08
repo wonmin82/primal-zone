@@ -3,6 +3,7 @@
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -404,6 +405,64 @@ class WatchTests(unittest.TestCase):
                 worker.call_bounded(execution, [sys.executable, "-c", program], 0.8)
             self.assertTrue(execution.cleanup_verified)
         self.assertIsNone(worker.process_identity(int(marker.read_text())))
+
+    def test_r32_failed_revalidation_keeps_boundary_and_original_result(self):
+        directory, request = self.saved_job(self.request())
+        job_id = request["job_id"]
+        worker.write_result(directory, request, {
+            "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+            "test_status": "PASSED", "final_baseline": request["baseline"],
+        }, time.monotonic())
+        before = (directory / "result.json").read_bytes()
+        boundary = self.root / "work" / "fixture-query"
+        boundary.mkdir()
+
+        def fail_query(execution):
+            execution.process = Mock(pid=123, returncode=None)
+            execution.tree = worker.LinuxTree()
+            execution.cleanup_remaining = 0
+            raise TimeoutError("private response")
+
+        with patch("codex_watch.tempfile.mkdtemp", return_value=str(boundary)), \
+                patch("codex_watch.WindowsJob", return_value=None), \
+                patch("codex_watch.snapshot", side_effect=fail_query):
+            result = cli.status(self.root, job_id)
+        self.assertEqual((result["status"], result["original_status"], result["validation"]),
+                         ("ERROR", "PASSED", "UNVERIFIED"))
+        self.assertIn(str(boundary), result["reason"])
+        self.assertIn("TimeoutError", result["reason"])
+        self.assertNotIn("private response", result["reason"])
+        report = worker.read_json(boundary / "cleanup.json")
+        self.assertTrue(report["cleanup_deadline_reached"])
+        self.assertIsNone(report["direct_child"]["popen_returncode"])
+        self.assertEqual((directory / "result.json").read_bytes(), before)
+        self.assertEqual(worker.store.reservation_status(directory, request), "HELD")
+
+    def test_r32_failure_to_write_diagnostic_or_remove_directory_is_not_success(self):
+        for cleanup_verified in (True, False):
+            with self.subTest(cleanup_verified=cleanup_verified):
+                boundary = self.root / "work" / f"fixture-cleanup-{cleanup_verified}"
+                boundary.mkdir()
+                with patch("codex_watch.tempfile.mkdtemp", return_value=str(boundary)), \
+                        patch("codex_watch.WindowsJob", return_value=None), \
+                        patch("codex_watch.atomic_json", side_effect=PermissionError), \
+                        patch("codex_watch.shutil.rmtree", side_effect=PermissionError):
+                    with self.assertRaisesRegex(RuntimeError, f"TimeoutError.*{re.escape(str(boundary))}"):
+                        with worker.auxiliary_execution({"repository": str(self.root)}, time.monotonic() + 5) as execution:
+                            if not cleanup_verified:
+                                execution.process = Mock(pid=123, returncode=None)
+                                execution.tree = worker.LinuxTree()
+                                execution.cleanup_remaining = 0
+                            raise TimeoutError("private response")
+                self.assertTrue(boundary.exists())
+                self.assertFalse((boundary / "cleanup.json").exists())
+
+    def test_r32_normal_auxiliary_query_removes_boundary(self):
+        with worker.auxiliary_execution({"repository": str(self.root)}, time.monotonic() + 5) as execution:
+            directory = execution.directory
+            code, output, _ = execution.run([sys.executable, "-c", "print('query-ok')"], capture=True)
+            self.assertEqual((code, output.strip()), (0, b"query-ok"))
+        self.assertFalse(directory.exists())
 
     def test_ready_job_cannot_be_taken_over_after_worker_exit(self):
         directory, request = self.saved_job(self.request())

@@ -18,6 +18,8 @@ uv run python scripts/codex_wait.py cancel JOB_ID
 
 `--sha`는 Run SHA다. `--pr-head-sha`는 `--pr`과 함께 지정하고 합성 Merge SHA와 구별한다. 생략한 Attempt는 접수 전에 고정한다. PR HEAD가 생략되면 Run과 현재 HEAD의 연관 근거가 확인되어야 한다. 감시기는 기존 gh 인증으로 저장소, Run, Attempt, Workflow 및 Event와 필요한 PR·소스·대상 연결을 확인한다. 일시 연결 오류, 5xx, 확인된 Rate limit, 개별 조회 제한은 같은 Run과 Attempt에서 전체 실행 기한까지 재시도한다. 서버 대기 지시와 개별 조회 기한을 적용하고 취소 요청을 확인한다. 조회 실패는 ERROR, 검증 대상 변경은 STALE이다. 원격 실패·취소·시간 초과는 각각 FAILED·CANCELLED·TIMED_OUT으로 표시한다. Run이 PR 이벤트에서 시작됐고 직접 연결이 생략된 경우 PR별 합성 Merge ref로 연결을 입증해야 한다. GitHub가 Run HEAD와 커밋의 관련 PR 목록만 제공한 경우 `--pr`과 `--pr-head-sha`를 생략해 해당 Run만 추적할 수 있다. Run 단독 성공은 해당 PR의 귀속이나 현재 PR HEAD를 증명하지 않는다. 현재 PR HEAD와 GitHub의 필수 Job은 PR의 Checks 탭 또는 `gh pr checks PR_NUMBER --required`로 별도 확인한다.
 
+GitHub가 충분한 연결 근거를 제공하지 않는 경우의 PR 귀속 거절은 수용한 제한이다(R26, `ACCEPTED_LIMITATION`). SHA가 같아도 추가 귀속 근거가 필요하다.
+
 ## 접수와 상태
 
 불변 `request.json`과 같은 파일을 Hard link로 `active/KEY.json`에 예약한다. 동일한 물리 Execution checkout의 로컬 검사는 하나만 예약된다. Git 공용 디렉터리, Checkout, Git 관리 디렉터리의 파일시스템 정체성을 예약 키로 사용한다. 실행 경로를 재사용한 경우 이전 활성 예약과도 충돌을 검사한다. CI 키는 저장소와 Run ID 및 Attempt다. 활성 요청과 실행 의미가 같으면 Job을 재사용하고 설정이 충돌하면 시작을 거절한다. 최초 알림 대상과 준비 제한은 재사용 시 유지된다.
@@ -66,7 +68,24 @@ Worker는 검사 자원 정리 후 결과를 확정한다. 이후 최초 요청�
 
 준비와 실행 제한은 READY 책임 인수 시점으로 구분한다. `wait` 제한에는 현재 유효성 재검증이 포함된다. 하위 명령은 상위 남은 시간과 자체 제한을 적용하며 이미 시작한 소유 자원의 정리에 별도 예산을 사용한다. OS 스케줄링, 파일시스템 정체, 프로세스 생성이 지연되면 실제 반환 시간이 달라질 수 있다.
 
-로컬 검사와 CI의 단기 명령 모두 기존 실행 경계의 자손 정리 방식을 사용한다. macOS는 Supervisor 및 Session/Process Group, Linux는 Subreaper와 pidfd 기반 자손 추적, Windows는 Job Object를 사용한다. macOS Smoke는 활성 예약, 원래 checkout, 실행 경계 nonce, Supervisor 소유권 및 현재 Session/Group을 확인한 뒤 그룹을 상속한다. 조회자만 `ps`가 제한된 경우 READY 이후 활동 관측은 파일 잠금으로 수행한다. 소유 경계를 확인할 수 없는 Worker나 재검증 환경은 오류를 보고한다. Linux에서 pidfd 회수를 지원하는 커널과 자손의 /proc 식별 정보가 필요하다. 조회 실패는 종료로 처리하지 않는다. 정리 기한까지 자손의 종료 또는 회수가 확인되지 않으면 비성공 결과를 남기고 예약을 유지한다.
+로컬 검사와 CI의 단기 명령 모두 기존 실행 경계의 자손 정리 방식을 사용한다. macOS는 Supervisor 및 Session/Process Group, Linux는 Subreaper와 pidfd 기반 자손 추적, Windows는 Job Object를 사용한다. macOS Smoke는 활성 예약, 원래 checkout, 실행 경계 nonce, Supervisor 소유권 및 현재 Session/Group을 확인한 뒤 그룹을 상속한다. 조회자만 `ps`가 제한된 경우 READY 이후 활동 관측은 파일 잠금으로 수행한다. 소유 경계를 확인할 수 없는 Worker나 재검증 환경은 오류를 보고한다. 정리 기한까지 Worker 자손의 종료 또는 회수가 확인되지 않으면 비성공 결과를 남기고 예약을 유지한다.
+
+### Linux 지원 환경
+
+프로젝트 Python은 3.13이다. 감시기 전체에 필요한 upstream 커널 기능은 일반적으로 Linux 5.4부터 갖춰진다. 다음 버전은 각 API가 처음 제공된 버전이며 배포판별 지원 검증 범위를 나타내지 않는다.
+
+| 필요한 기능 | Linux 최초 지원 | 감시기에서 사용하는 API |
+| --- | --- | --- |
+| PID에 대응하는 파일 디스크립터 열기 | 5.3 | `os.pidfd_open()`은 Python 3.9부터 제공한다. [Python os 문서](https://docs.python.org/3.13/library/os.html#os.pidfd_open), [Linux pidfd_open](https://man7.org/linux/man-pages/man2/pidfd_open.2.html) |
+| pidfd 대상에 신호 전송 | 5.1 | `signal.pidfd_send_signal()`은 Python 3.9부터 제공한다. [Python signal 문서](https://docs.python.org/3.13/library/signal.html#signal.pidfd_send_signal), [Linux pidfd_send_signal](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) |
+| pidfd로 입양한 자손 대기 및 회수 | 5.4 | `waitid()` 시스템 호출은 Linux 2.6.9부터 제공한다. 감시기가 사용하는 `P_PIDFD` 대상은 Linux 5.4와 Python 3.9부터 제공한다. [Python waitid 문서](https://docs.python.org/3.13/library/os.html#os.waitid), [Linux waitid](https://man7.org/linux/man-pages/man2/waitpid.2.html) |
+| 고아 자손을 입양하는 Subreaper 사용 | 3.4 | `prctl`로 설정을 조회하고 변경하며 보조 조회가 잠시 변경한 설정은 끝날 때 복원한다. [Linux Subreaper 설정](https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html), [Linux Subreaper 조회](https://man7.org/linux/man-pages/man2/PR_GET_CHILD_SUBREAPER.2const.html) |
+
+실제 사용 가능 여부가 지원 기준이다. 배포판 Backport로 필요한 기능이 제공될 수 있으며, 최신 커널에서도 컨테이너의 Seccomp·권한·procfs 정책으로 호출이나 조회가 실패할 수 있다. `/proc/self`와 `NSpid`는 실행 프로세스의 PID namespace를 반영해야 한다. 보조 조회는 단일 네이티브 태스크에서 실행하며, 감시기가 자신과 소유 자손의 `/proc` 식별·자식 목록을 읽고 필요한 자손에 신호를 보내고 회수할 수 있어야 한다. [Linux PID namespace](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html), [Linux NSpid](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
+
+필요한 시작 조건을 확인할 수 없으면 검사 명령을 시작하기 전에 오류가 발생한다. 실행 후 조회할 수 없는 자손은 종료된 것으로 처리하지 않으며, 정리 미확인은 비성공으로 보고한다. 해당 API와 접근을 제공하는 환경에서 실행하거나 기존 Job ID로 현재 성공을 재검증한다. 숫자 PID 기반 종료 경로와 자동 권한 상승은 제공하지 않는다.
+
+PR #132의 앞선 `64ae223` 검증은 GitHub-hosted Ubuntu 26.04.1 러너의 `ubuntu-26.04` 이미지 `20261129.15.1`에서 CPython 3.13.18로 실제 입양·회수 및 Subreaper 복원 테스트를 통과했다. 이 결과의 범위는 해당 러너와 구성이다. [Ubuntu contracts Run 48041062019, Attempt 1](https://github.com/wonmin82/primal-zone/actions/runs/48041062019/job/147390190802)
 
 ### macOS Codex 기본 샌드박스에서 결과 확인
 
@@ -74,7 +93,19 @@ Worker는 검사 자원 정리 후 결과를 확정한다. 이후 최초 요청�
 
 같은 Job ID를 기록해 두고, 기존 Supervisor 경계를 구성할 수 있는 macOS 터미널 또는 사용자가 승인한 실행 환경에서 같은 `status JOB_ID`나 `wait JOB_ID`를 실행한다. 별도 실행 권한이 필요한 경우 그 환경의 일반 승인 절차를 따른다. 이 조회는 저장된 결과와 현재 검증 대상만 확인하며, 검사를 재실행하거나 예약 정리를 요청할 필요가 없다.
 
+현재 결과를 재검증할 수 없는 기본 샌드박스의 제한은 수용했다(R25, `ACCEPTED_LIMITATION`). 원래 결과는 보존하며 활동 조회는 계속 파일 잠금으로 확인한다.
+
 ## 전환과 복구
+
+### 보조 조회 정리 실패
+
+접수 전 검사나 성공 결과 재검증에서 자원 정리를 확인하지 못하면, 오류에 표시된 `primal-watch-query-*` 임시 실행 경계 디렉터리를 확인한다. 정리가 확인된 조회는 평소대로 임시 디렉터리를 제거한다. 완료 Job의 현재 유효성 재검증이 실패하면 `ERROR / UNVERIFIED`이고, 원래 결과와 활성 예약은 조회로 변경되지 않는다.
+
+1. 오류에 표시된 경로, 실행 Checkout, 조회 실패 시점과 해당 Job ID가 있다면 함께 기록한다. 원래 조회를 실행한 호스트에서 `cleanup.json`에 기록된 실행 식별자, 정리 기한 소진 여부, 분리된 실행·정리 오류 분류를 확인한다. macOS에서는 남아 있는 Supervisor 실행 경계와 종료 기록도 대조한다. 진단 파일을 기록하지 못했으면 오류와 보존된 실행 경계 기록으로 확인 가능한 범위만 판단한다.
+2. 직접 자식의 `popen_returncode`는 Popen이 보관한 반환 코드이며 그 값만으로 독립적인 회수 증거가 되지 않는다. Linux에서 추적한 자손의 PID·시작 정보는 Handle을 해제하기 전에 감시기가 확보한 과거 관측이다. `remaining_processes: UNVERIFIED`인 경우 조회 종료와 추적 Handle 해제만으로 정리 완료를 판단할 수 없다. 기록된 PID는 재사용될 수 있으므로 현재 실행 경계, 시작 정체성 및 실제 소유 관계를 독립적으로 대조한다.
+3. 기록에 있는 PID만으로 신호를 보내면 다른 프로세스를 종료할 수 있다. 실제 소유나 정리를 확인할 수 없으면 임시 기록을 보존하고 운영 담당자가 원래 환경에서 확인하도록 한다. 정리가 확인된 뒤 필요한 경우 같은 Job ID를 다시 조회한다. 보조 조회의 정리 실패는 검사 자동 재실행이나 활성 예약 삭제를 유발하지 않는다.
+
+### 감시기 전환과 롤백
 
 전환 작업은 감시기를 시작하는 Launcher를 모두 중지하고, 관련 Worktree에서 예약을 추가·변경하는 작업도 일시 중단한 뒤 진행한다. `git worktree list --porcelain`에서 Primary checkout과 각 Linked worktree의 경로를 확인한다. 이동했거나 접근할 수 없는 등록 Worktree는 먼저 원래 위치와 Job 기록을 확인한다.
 
@@ -96,7 +127,27 @@ uv run python scripts/dev.py check
 git diff --check
 ```
 
-Windows Native에서는 같은 감시기 회귀 명령으로 LockFileEx 배타·공유 잠금, Handle 비상속과 종료 후 해제, Hard link와 파일 정체성, Junction 외부 읽기 차단, Job Object 할당 전 보조 명령 차단과 Timeout·Cancel 뒤 자손 정리를 확인한다. 새 Windows 검증을 수행하지 않은 경우 PR에 NOT RUN으로 기록한다.
+### Windows Native 추후 검증
+
+PR #132의 Windows Native 실행은 `NOT RUN`이며 실제 Windows 동작은 `UNVERIFIED`다. 사용자 결정에 따라 이번 PR의 병합 차단 조건에서 제외했으며, 추후 Windows Native에서 확인한다. 과거 Issue #76의 실행 결과는 아래 별도 기록에서 확인한다.
+
+| 영역 | 추후 검증 항목 |
+| --- | --- |
+| Lease·동시 조회 | `LockFileEx`와 `UnlockFileEx`의 배타·공유 잠금, 복수 공유 조회와 배타 Worker 충돌 |
+| Handle | 비상속, 오류 분류, 종료 후 잠금 해제 |
+| 예약 | Hard link 및 물리적 Checkout 정체성 |
+| 파일 접근 | `CreateFileW` 및 `NtCreateFile` 기반 안전한 접근 |
+| Fingerprint | Junction, Reparse Point 및 Checkout 외부 파일 보호 |
+| 실행 경계 | Windows Job Object 할당 전 보조 명령 Gate |
+| 정리 | Timeout·Cancel과 소유 자손의 종료·회수 |
+
+프로젝트 Python으로 저장소 루트에서 다음을 실행한다.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s scripts/tests -p 'test_codex_w*.py'
+.\.venv\Scripts\python.exe -m unittest discover -s scripts/tests -p test_smoke_ownership.py
+.\.venv\Scripts\python.exe scripts/dev.py check
+```
 
 플랫폼별 Native 검증, 실제 샌드박스 및 CI 근거는 #131의 검증 기록을 확인한다. Mock은 Windows Native LockFileEx, Linux Subreaper 및 macOS 실제 Smoke 검증과 구별한다.
 
