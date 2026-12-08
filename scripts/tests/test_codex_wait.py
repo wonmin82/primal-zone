@@ -101,7 +101,15 @@ class WatchTests(unittest.TestCase):
         return result
 
     def completed(self, job_id):
-        return until(lambda: (value if (value := cli.status(self.root, job_id))["status"] in worker.TERMINAL else None))
+        def terminal():
+            if (worker.job_directory(self.root, job_id) / "result.json").exists():
+                process = cli._workers.get(job_id)
+                if process is not None:
+                    process.wait(timeout=3)
+            value = cli.status(self.root, job_id)
+            return value if value["status"] in worker.TERMINAL else None
+
+        return until(terminal)
 
     def saved_job(self, request):
         job_id = os.urandom(16).hex()
@@ -194,6 +202,7 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(result["status"], expected)
                 self.assertEqual(result["exit_code"], test_code)
                 self.assertEqual(result["notification"]["status"], "NOT_REQUESTED")
+                cli._workers[job["job_id"]].wait(timeout=3)
 
     def test_wait_limit_leaves_job_running_for_next_wait(self):
         job = self.launch(action="handshake")
@@ -208,6 +217,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(cli.status(self.root, job["job_id"])["status"], "RUNNING")
         self.assertFalse((worker.job_directory(self.root, job["job_id"]) / "cancel").exists())
         (self.root / "work" / "parent-exited").touch()
+        cli._workers[job["job_id"]].wait(timeout=3)
         result = cli.wait_for_result(self.root, job["job_id"], 5)
         self.assertEqual(result["status"], "PASSED")
         self.assertEqual(result["exit_code"], 0)

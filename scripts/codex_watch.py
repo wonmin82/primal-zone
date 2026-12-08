@@ -230,13 +230,24 @@ class StopRequested(Exception):
         self.state = state
 
 
+def subreaper_setting(enabled=None):
+    if not sys.platform.startswith("linux"):
+        return None
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    libc.prctl.restype = ctypes.c_int
+    if enabled is None:
+        current = ctypes.c_int()
+        code = libc.prctl(37, ctypes.addressof(current), 0, 0, 0)  # PR_GET_CHILD_SUBREAPER
+    else:
+        code = libc.prctl(36, int(enabled), 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+    if code != 0:
+        raise OSError(ctypes.get_errno(), "소유 자손 입양 설정 확인 실패")
+    return bool(current.value) if enabled is None else None
+
+
 def enable_subreaper():
-    if sys.platform.startswith("linux"):
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
-        libc.prctl.restype = ctypes.c_int
-        if libc.prctl(36, 1, 0, 0, 0) != 0:
-            raise OSError(ctypes.get_errno(), "소유 자손 입양 초기화 실패")
+    subreaper_setting(True)
 
 
 def linux_process(pid):
@@ -712,7 +723,10 @@ class Execution:
                     self.last_exit_code = self.process.returncode
                 finally:
                     self.tree.dispose()
-            if self.cleanup_verified:
+            if self.cleanup_verified and self.process is not None:
+                for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+                    if stream is not None:
+                        stream.close()
                 self.process = None
             return self.cleanup_verified
         finally:
@@ -858,13 +872,17 @@ def auxiliary_execution(request, deadline):
         raise RuntimeError("macOS 프로세스 조회(ps)가 제한되어 조회 명령의 Supervisor 소유 경계를 "
                            "확인할 수 없습니다. 프로세스 조회가 허용된 환경에서 같은 Job ID로 status 또는 "
                            "wait를 실행하세요.")
+    if sys.platform.startswith("linux") and len(list(Path("/proc/self/task").iterdir())) != 1:
+        raise RuntimeError("Linux 보조 조회는 단일 태스크 소유 경계에서 실행해야 합니다.")
     directory = Path(tempfile.mkdtemp(prefix="primal-watch-query-")).resolve()
     windows_job = None
     execution = None
+    restore_subreaper = False
     try:
-        if os.name != "nt":
+        if sys.platform.startswith("linux") and subreaper_setting() is False:
             enable_subreaper()
-        else:
+            restore_subreaper = True
+        elif os.name == "nt":
             windows_job = WindowsJob(assign_self=False)
         execution = Execution(directory, {**request, "job_id": uuid.uuid4().hex, "timeout": 30},
                               windows_job, honour_cancel=False, gate_windows=windows_job is not None)
@@ -878,6 +896,8 @@ def auxiliary_execution(request, deadline):
         finally:
             if windows_job:
                 windows_job.close()
+            if restore_subreaper:
+                subreaper_setting(False)
 
 
 def result_target(request):

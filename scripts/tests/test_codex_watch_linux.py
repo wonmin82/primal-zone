@@ -172,11 +172,18 @@ import sys
 from pathlib import Path
 sys.path.insert(0, {str(scripts)!r})
 import codex_watch as watch
-watch.enable_subreaper()
+import time
+original = watch.subreaper_setting()
 directory = Path({work!r})
-execution = watch.Execution(directory, {{"timeout": 3, "repository": {work!r}}})
-code, _, _ = execution.run([sys.executable, "-c", {command!r}])
-assert code == 0 and execution.cleanup_verified
+with watch.auxiliary_execution({{"repository": {work!r}}}, time.monotonic() + 3) as execution:
+    assert watch.subreaper_setting() is True
+    code, _, _ = execution.run([sys.executable, "-c", {command!r}])
+    assert code == 0 and execution.cleanup_verified
+assert watch.subreaper_setting() == original
+watch.enable_subreaper()
+with watch.auxiliary_execution({{"repository": {work!r}}}, time.monotonic() + 3):
+    assert watch.subreaper_setting() is True
+assert watch.subreaper_setting() is True
 assert watch.linux_process(int((directory / "grandchild.pid").read_text())) is None
 """
             subprocess.run([sys.executable, "-c", fixture], check=True, timeout=12)
