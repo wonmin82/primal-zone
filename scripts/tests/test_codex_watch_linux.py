@@ -34,6 +34,16 @@ class LinuxOwnershipTests(unittest.TestCase):
             watch.LinuxTree.terminate(123, None, 17)
             kill.assert_not_called()
 
+    def test_mismatched_proc_namespace_blocks_launch_before_pidfd_open(self):
+        tree = watch.LinuxTree()
+        with patch.object(os, "readlink", return_value=str(os.getpid() + 1)), \
+                patch.multiple(os, P_PIDFD=3, create=True), \
+                patch.object(os, "pidfd_open", create=True) as open_pidfd, \
+                patch.object(watch.signal, "pidfd_send_signal", create=True):
+            with self.assertRaisesRegex(RuntimeError, "PID 네임스페이스"):
+                tree.prepare(time.monotonic() + 1)
+            open_pidfd.assert_not_called()
+
     def test_initial_identity_unavailable_stays_unverified(self):
         tree = watch.LinuxTree()
         process = Mock(pid=123)
@@ -90,15 +100,40 @@ class LinuxOwnershipTests(unittest.TestCase):
 
     def test_unrelated_children_are_neither_enrolled_nor_reaped(self):
         tree = watch.LinuxTree()
-        tree.excluded = {126}
+        tree.excluded = {126: 19}
         process = Mock(pid=123)
         process.poll.return_value = 0
         with patch.object(tree, "direct_children", return_value={126, 127}), \
+                patch.object(tree, "handle_exited", return_value=False), \
                 patch.object(watch, "linux_process") as inspect, \
                 patch.object(os, "waitpid") as reap, patch.object(tree, "terminate") as terminate:
             self.assertFalse(tree.cleanup(process, time.monotonic() + 0.025))
             inspect.assert_not_called()
             reap.assert_not_called()
+            terminate.assert_not_called()
+
+    def test_reaped_popen_pid_may_now_name_an_unverified_adopted_child(self):
+        tree = watch.LinuxTree()
+        tree.excluded = {126: 19}
+        process = Mock(pid=123)
+        process.poll.return_value = 0
+        with patch.object(tree, "direct_children", return_value={123, 126}), \
+                patch.object(tree, "handle_exited", return_value=False), \
+                patch.object(tree, "enroll") as enroll, patch.object(tree, "terminate") as terminate:
+            self.assertFalse(tree.cleanup(process, time.monotonic() + 0.035))
+            enroll.assert_not_called()
+            terminate.assert_not_called()
+
+    def test_excluded_pid_reuse_never_hides_an_unverified_child(self):
+        tree = watch.LinuxTree()
+        tree.excluded = {126: 19}
+        process = Mock(pid=123)
+        process.poll.return_value = 0
+        with patch.object(tree, "direct_children", return_value={126}), \
+                patch.object(tree, "handle_exited", return_value=True), \
+                patch.object(tree, "enroll") as enroll, patch.object(tree, "terminate") as terminate:
+            self.assertFalse(tree.cleanup(process, time.monotonic() + 0.035))
+            enroll.assert_not_called()
             terminate.assert_not_called()
 
     def test_failed_cleanup_keeps_reservation_and_prevents_success(self):

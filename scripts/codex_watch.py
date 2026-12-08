@@ -276,7 +276,7 @@ class LinuxTree:
 
     def __init__(self):
         self.known = {}
-        self.excluded = set()
+        self.excluded = {}
 
     @staticmethod
     def direct_children(pid, deadline):
@@ -299,9 +299,32 @@ class LinuxTree:
         # Execution이 새 명령을 시작하지 않는다.
         if not (hasattr(os, "pidfd_open") and hasattr(os, "P_PIDFD") and hasattr(signal, "pidfd_send_signal")):
             raise OSError("Linux 프로세스 정리에 pidfd가 필요합니다.")
+        pid = str(os.getpid())
+        if (os.readlink("/proc/self") != pid
+                or next((line.split()[1:] for line in Path("/proc/self/status").read_bytes().splitlines()
+                         if line.startswith(b"NSpid:")), []) != [pid.encode("ascii")]):
+            raise RuntimeError("/proc PID 네임스페이스가 실행 프로세스와 일치하지 않습니다.")
         descriptor = os.pidfd_open(os.getpid())
         os.close(descriptor)
-        self.excluded = self.direct_children(os.getpid(), deadline)
+        for pid in self.direct_children(os.getpid(), deadline):
+            process_probe_timeout(deadline)
+            try:
+                self.excluded[pid] = os.pidfd_open(pid)
+            except ProcessLookupError:
+                self.excluded[pid] = None
+        if not self.excluded:
+            # 빈 /proc 목록만으로 실행 전 다른 자식의 부재를 확정하지 않는다.
+            try:
+                os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                return
+            raise RuntimeError("실행 전 기존 자식 프로세스를 식별하지 못했습니다.")
+
+    @staticmethod
+    def handle_exited(descriptor):
+        poll = select.poll()
+        poll.register(descriptor, select.POLLIN)
+        return bool(poll.poll(0))
 
     def observe(self, process, deadline):
         root = os.getpid()
@@ -326,11 +349,14 @@ class LinuxTree:
             except (OSError, ValueError):
                 verified = False
                 continue
-            for pid in children - self.excluded:
+            for pid in children:
                 process_probe_timeout(deadline)
-                if pid in self.known or pid == process.pid and not running:
+                excluded = self.excluded.get(pid)
+                if excluded is not None and not self.handle_exited(excluded):
                     continue
-                if parent == root and pid != process.pid and self.excluded:
+                if pid in self.known:
+                    continue
+                if parent == root and self.excluded and (pid != process.pid or not running):
                     # 다른 직접 자식이 있었으면 미관측 입양 자손의 출처를 단정할 수 없다.
                     verified = False
                     continue
@@ -352,11 +378,8 @@ class LinuxTree:
             info = linux_process(pid)
             if info is None or info[1] != parent:
                 return False
-            if parent_descriptor is not None:
-                poll = select.poll()
-                poll.register(parent_descriptor, select.POLLIN)
-                if poll.poll(0):
-                    return False
+            if parent_descriptor is not None and self.handle_exited(parent_descriptor):
+                return False
             self.known[pid] = (info[2], descriptor)
             descriptor = None
             return True
@@ -371,6 +394,10 @@ class LinuxTree:
     def dispose(self):
         for pid in list(self.known):
             self.forget(pid)
+        for descriptor in self.excluded.values():
+            if descriptor is not None:
+                os.close(descriptor)
+        self.excluded.clear()
 
     @staticmethod
     def terminate(pid, identity, descriptor):
@@ -383,22 +410,22 @@ class LinuxTree:
     def cleanup(self, process, deadline):
         quiet = False
         while time.monotonic() < deadline:
+            already_reaped = process.poll() is not None
             try:
                 verified = self.observe(process, deadline)
             except TimeoutError:
                 return False
+            tracked = bool(self.known)
             for pid, (identity, descriptor) in list(self.known.items()):
                 if time.monotonic() >= deadline:
                     return False
-                if pid == process.pid and process.poll() is not None:
-                    self.forget(pid)
-                    continue
                 state, info = linux_observation(pid, identity)
                 if state == "REPLACED" or state == "EXITED" and info is None:
                     self.forget(pid)
                 elif state == "MATCHED":
                     self.terminate(pid, identity, descriptor)
-                elif state == "EXITED" and pid != process.pid and info[1] == os.getpid():
+                elif (state == "EXITED" and info[1] == os.getpid()
+                      and (pid != process.pid or process.poll() is not None)):
                     # pidfd에 연결된 입양 자손만 회수한다. WNOHANG의 None과 ECHILD는 회수가 아니다.
                     try:
                         reaped = os.waitid(os.P_PIDFD, descriptor, os.WEXITED | os.WNOHANG)
@@ -407,15 +434,18 @@ class LinuxTree:
                     if reaped is not None and reaped.si_pid == pid:
                         self.forget(pid)
             if verified and process.poll() is not None and not self.known:
-                if not self.excluded:
-                    try:
-                        # /proc의 children 목록은 자손이 종료되는 도중 누락될 수 있다.
-                        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                    except ChildProcessError:
-                        return True
-                elif quiet:
+                try:
+                    # /proc의 children 목록은 종료 경합에서 누락될 수 있다.
+                    exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                except ChildProcessError:
                     return True
-                quiet = True
+                # 빈 /proc 관측 중 다른 회수자가 자손의 종료를 숨길 수 없는 경우만 인정한다.
+                confirmed = (self.excluded and already_reaped and not tracked and exited is None
+                             and signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL
+                             and len(list(Path("/proc/self/task").iterdir())) == 1)
+                if confirmed and quiet:
+                    return True
+                quiet = bool(confirmed)
             else:
                 quiet = False
             time.sleep(min(0.01, max(0, deadline - time.monotonic())))
@@ -695,16 +725,21 @@ class Execution:
         with (self.directory / "output.log").open("ab") as output:
             options = {"start_new_session": True} if os.name != "nt" else {}
             command = [sys.executable, str(Path(__file__).resolve()), "--windows-query", *args] if self.gate_windows else args
-            if self.tree is not None:
-                self.tree.prepare(self.deadline)
-            elif self.windows_job is None:
-                raise RuntimeError("지원하는 소유 프로세스 정리 경계가 없습니다.")
-            self.check()
-            self.process = subprocess.Popen(command, cwd=self.request["repository"],
-                                            stdin=subprocess.PIPE if self.gate_windows else subprocess.DEVNULL,
-                                            stdout=subprocess.PIPE if capture else output,
-                                            stderr=subprocess.PIPE if capture else subprocess.STDOUT,
-                                            env=command_environment(args), close_fds=True, **options)
+            try:
+                if self.tree is not None:
+                    self.tree.prepare(self.deadline)
+                elif self.windows_job is None:
+                    raise RuntimeError("지원하는 소유 프로세스 정리 경계가 없습니다.")
+                self.check()
+                self.process = subprocess.Popen(command, cwd=self.request["repository"],
+                                                stdin=subprocess.PIPE if self.gate_windows else subprocess.DEVNULL,
+                                                stdout=subprocess.PIPE if capture else output,
+                                                stderr=subprocess.PIPE if capture else subprocess.STDOUT,
+                                                env=command_environment(args), close_fds=True, **options)
+            except BaseException:
+                if self.tree is not None:
+                    self.tree.dispose()
+                raise
             try:
                 if self.gate_windows:
                     try:

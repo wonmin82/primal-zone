@@ -310,7 +310,7 @@ class WatchTests(unittest.TestCase):
                  "request_nonce": request["nonce"], "checkout_identity": request["checkout_identity"]}
         worker.atomic_json(boundary_path, value)
         environment = {"PRIMAL_CODEX_WATCH_BOUNDARY": str(boundary_path), "PRIMAL_CODEX_WATCH_NONCE": "b" * 32}
-        with patch("codex_watch.sys.platform", "darwin"), patch("codex_watch.identity_alive", return_value=True), \
+        with patch("codex_watch.sys", Mock(wraps=sys, platform="darwin")), patch("codex_watch.identity_alive", return_value=True), \
                 patch("codex_watch.os.getpgid", return_value=anchor, create=True), \
                 patch("codex_watch.os.getsid", return_value=anchor, create=True), \
                 patch("codex_watch.Path.cwd", return_value=self.root):
