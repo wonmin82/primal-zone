@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -84,9 +85,8 @@ def process_identity(pid, *, deadline=None):
             finally:
                 kernel.CloseHandle(handle)
         if sys.platform.startswith("linux"):
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            tail = stat[stat.rfind(")") + 2:].split()
-            return None if tail[0] == "Z" else tail[19]
+            info = linux_process(pid)
+            return info[2] if info is not None and info[0] not in {"Z", "X", "x"} else None
         result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=", "-o", "stat="],
                                 capture_output=True, text=True, timeout=timeout, check=False)
         text = result.stdout.strip()
@@ -150,8 +150,7 @@ def validate_saved_request(request):
         ci.validate_target(request["ci_target"])
     else:
         raise ValueError("저장된 검사 종류 오류")
-    if request["reservation_key"] != store.reservation_key(request):
-        raise ValueError("요청 예약 키 불일치")
+    store.validate_reservation_key(request)
 
 
 
@@ -179,10 +178,16 @@ class WindowsJob:
         self.handle = self.kernel.CreateJobObjectW(None, None)
         info = EXTENDED()
         info.Basic.Flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not self.handle or not self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            raise OSError(ctypes.get_last_error(), "소유 Job Object 초기화 실패")
-        if assign_self:
-            self.assign(self.kernel.GetCurrentProcess())
+        if not self.handle:
+            raise OSError(ctypes.get_last_error(), "소유 Job Object 생성 실패")
+        try:
+            if not self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(ctypes.get_last_error(), "소유 Job Object 초기화 실패")
+            if assign_self:
+                self.assign(self.kernel.GetCurrentProcess())
+        except BaseException:
+            self.close()
+            raise
 
     def assign(self, process_handle):
         if not self.kernel.AssignProcessToJobObject(self.handle, process_handle):
@@ -234,76 +239,186 @@ def enable_subreaper():
             raise OSError(ctypes.get_errno(), "소유 자손 입양 초기화 실패")
 
 
-class PosixTree:
-    """소유 ancestry와 시작 identity를 추적한다. Smoke의 별도 session 자손도 포함한다."""
+def linux_process(pid):
+    """프로세스가 보이지 않을 때 pidfd로 실제 PID 부재를 확인한다."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except FileNotFoundError as error:
+        try:
+            descriptor = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return None
+        os.close(descriptor)
+        raise PermissionError("실행 중인 프로세스의 /proc 식별 정보를 읽을 수 없습니다.") from error
+    end = stat.rfind(b")")
+    fields = stat[end + 2:].split()
+    if end < 0 or len(fields) < 20 or not fields[19].isdigit():
+        raise ValueError("Linux 프로세스 식별 정보 형식 오류")
+    return fields[0].decode("ascii"), int(fields[1]), fields[19].decode("ascii")
+
+
+def linux_observation(pid, identity):
+    try:
+        info = linux_process(pid)
+    except (OSError, ValueError):
+        return "UNKNOWN", None
+    if info is None:
+        return "EXITED", None
+    if not identity:
+        return "UNKNOWN", info
+    if info[2] != identity:
+        return "REPLACED", info
+    return ("EXITED" if info[0] in {"Z", "X", "x"} else "MATCHED"), info
+
+
+class LinuxTree:
+    """Linux의 직접 자식과 Subreaper가 인수한 자손을 추적한다."""
 
     def __init__(self):
         self.known = {}
         self.excluded = set()
-        if sys.platform.startswith("linux"):
-            self.excluded = set(self.direct_children(os.getpid()))
 
     @staticmethod
-    def direct_children(pid):
+    def direct_children(pid, deadline):
+        children = set()
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            process_probe_timeout(deadline)
+            try:
+                children.update(int(child) for child in (task / "children").read_bytes().split())
+            except FileNotFoundError:
+                # 종료된 스레드만 건너뛴다. 살아 있는 스레드의 조회 실패는 미확인이다.
+                try:
+                    task.stat()
+                except FileNotFoundError:
+                    continue
+                raise
+        return children
+
+    def prepare(self, deadline):
+        # 실행마다 직접 자식을 새로 구분한다. 이전 명령의 자손 정리 실패 후에는
+        # Execution이 새 명령을 시작하지 않는다.
+        if not (hasattr(os, "pidfd_open") and hasattr(os, "P_PIDFD") and hasattr(signal, "pidfd_send_signal")):
+            raise OSError("Linux 프로세스 정리에 pidfd가 필요합니다.")
+        descriptor = os.pidfd_open(os.getpid())
+        os.close(descriptor)
+        self.excluded = self.direct_children(os.getpid(), deadline)
+
+    def observe(self, process, deadline):
+        root = os.getpid()
+        running = process.poll() is None
+        queue = [root, *self.known]
+        seen = set()
+        verified = True
+        while queue:
+            process_probe_timeout(deadline)
+            parent = queue.pop()
+            if parent in seen:
+                continue
+            seen.add(parent)
+            if parent != root:
+                identity, descriptor = self.known[parent]
+                state, _ = linux_observation(parent, identity)
+                if state != "MATCHED":
+                    verified &= state != "UNKNOWN"
+                    continue
+            try:
+                children = self.direct_children(parent, deadline)
+            except (OSError, ValueError):
+                verified = False
+                continue
+            for pid in children - self.excluded:
+                process_probe_timeout(deadline)
+                if pid in self.known or pid == process.pid and not running:
+                    continue
+                if parent == root and pid != process.pid and self.excluded:
+                    # 다른 직접 자식이 있었으면 미관측 입양 자손의 출처를 단정할 수 없다.
+                    verified = False
+                    continue
+                try:
+                    enrolled = self.enroll(pid, parent, None if parent == root else descriptor)
+                except (OSError, ValueError):
+                    verified = False
+                    continue
+                if enrolled:
+                    queue.append(pid)
+        return verified
+
+    def enroll(self, pid, parent, parent_descriptor):
         try:
-            return [int(child) for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
-        except FileNotFoundError:
-            return []
+            descriptor = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        try:
+            info = linux_process(pid)
+            if info is None or info[1] != parent:
+                return False
+            if parent_descriptor is not None:
+                poll = select.poll()
+                poll.register(parent_descriptor, select.POLLIN)
+                if poll.poll(0):
+                    return False
+            self.known[pid] = (info[2], descriptor)
+            descriptor = None
+            return True
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
 
-    def observe(self):
-        if sys.platform.startswith("linux"):
-            queue = [os.getpid(), *self.known]
-            seen = set()
-            while queue:
-                parent = queue.pop()
-                if parent in seen:
-                    continue
-                seen.add(parent)
-                if parent != os.getpid() and process_identity(parent) != self.known.get(parent):
-                    continue
-                for pid in self.direct_children(parent):
-                    if pid in self.excluded:
-                        continue
-                    identity = process_identity(pid)
-                    if identity:
-                        self.known[pid] = identity
-                        queue.append(pid)
-        else:
-            listing = subprocess.check_output(["ps", "-axo", "pid=,ppid=,lstart="], text=True)
-            entries = [line.split(None, 2) for line in listing.splitlines() if line.strip()]
-            parents = {os.getpid()} | {pid for pid, token in self.known.items() if process_identity(pid) == token}
-            changed = True
-            while changed:
-                changed = False
-                for pid_text, parent_text, _ in entries:
-                    pid = int(pid_text)
-                    if int(parent_text) in parents and pid not in parents:
-                        identity = process_identity(pid)
-                        if identity:
-                            self.known[pid] = identity
-                            parents.add(pid)
-                            changed = True
+    def forget(self, pid):
+        _, descriptor = self.known.pop(pid)
+        os.close(descriptor)
 
-    def cleanup(self, *, popen_pid, deadline):
+    def dispose(self):
+        for pid in list(self.known):
+            self.forget(pid)
+
+    @staticmethod
+    def terminate(pid, identity, descriptor):
+        if linux_observation(pid, identity)[0] == "MATCHED":
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def cleanup(self, process, deadline):
+        quiet = False
         while time.monotonic() < deadline:
-            self.observe()
-            alive = []
-            for pid, identity in list(self.known.items()):
-                if process_identity(pid) == identity:
-                    alive.append(pid)
+            try:
+                verified = self.observe(process, deadline)
+            except TimeoutError:
+                return False
+            for pid, (identity, descriptor) in list(self.known.items()):
+                if time.monotonic() >= deadline:
+                    return False
+                if pid == process.pid and process.poll() is not None:
+                    self.forget(pid)
+                    continue
+                state, info = linux_observation(pid, identity)
+                if state == "REPLACED" or state == "EXITED" and info is None:
+                    self.forget(pid)
+                elif state == "MATCHED":
+                    self.terminate(pid, identity, descriptor)
+                elif state == "EXITED" and pid != process.pid and info[1] == os.getpid():
+                    # pidfd에 연결된 입양 자손만 회수한다. WNOHANG의 None과 ECHILD는 회수가 아니다.
                     try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                if pid != popen_pid:
-                    try:
-                        os.waitpid(pid, os.WNOHANG)
+                        reaped = os.waitid(os.P_PIDFD, descriptor, os.WEXITED | os.WNOHANG)
                     except ChildProcessError:
-                        pass
-            if not alive:
-                self.known.clear()
-                return True
-            time.sleep(0.01)
+                        continue
+                    if reaped is not None and reaped.si_pid == pid:
+                        self.forget(pid)
+            if verified and process.poll() is not None and not self.known:
+                if not self.excluded:
+                    try:
+                        # /proc의 children 목록은 자손이 종료되는 도중 누락될 수 있다.
+                        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    except ChildProcessError:
+                        return True
+                elif quiet:
+                    return True
+                quiet = True
+            else:
+                quiet = False
+            time.sleep(min(0.01, max(0, deadline - time.monotonic())))
         return False
 
 
@@ -523,18 +638,20 @@ class Execution:
         self.directory, self.request, self.windows_job = directory, request, windows_job
         self.deadline = time.monotonic() + request["timeout"]
         self.process = None
-        self.process_group = None
         self.cleanup_verified = True
-        self.tree = PosixTree() if os.name != "nt" else None
+        self.tree = LinuxTree() if sys.platform.startswith("linux") else None
         self.last_exit_code = None
         self.honour_cancel = honour_cancel
         self.mac_group = None
         self.gate_windows = gate_windows
         self.cleanup_remaining = 15.0
 
-    def check(self):
+    def check_cancel(self):
         if self.honour_cancel and (self.directory / "cancel").exists():
             raise StopRequested("CANCELLED")
+
+    def check(self):
+        self.check_cancel()
         if time.monotonic() >= self.deadline:
             raise StopRequested("TIMED_OUT")
 
@@ -559,19 +676,14 @@ class Execution:
                     self.process.wait(timeout=max(0, deadline - time.monotonic()))
                     self.last_exit_code = self.process.returncode
                     self.cleanup_verified = True
-            elif self.process_group is not None:
-                self.tree.observe()
-                if identity_alive(self.process.pid, self.tree.known.get(self.process.pid)):
-                    try:
-                        os.killpg(self.process_group, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                self.process.wait(timeout=max(0, deadline - time.monotonic()))
-                self.last_exit_code = self.process.returncode
-                self.cleanup_verified = self.tree.cleanup(popen_pid=self.process.pid, deadline=deadline)
-            if self.process is not None:
+            elif self.tree is not None:
+                try:
+                    self.cleanup_verified = self.tree.cleanup(self.process, deadline)
+                    self.last_exit_code = self.process.returncode
+                finally:
+                    self.tree.dispose()
+            if self.cleanup_verified:
                 self.process = None
-                self.process_group = None
             return self.cleanup_verified
         finally:
             self.cleanup_remaining = max(0, self.cleanup_remaining - (time.monotonic() - started))
@@ -583,15 +695,16 @@ class Execution:
         with (self.directory / "output.log").open("ab") as output:
             options = {"start_new_session": True} if os.name != "nt" else {}
             command = [sys.executable, str(Path(__file__).resolve()), "--windows-query", *args] if self.gate_windows else args
+            if self.tree is not None:
+                self.tree.prepare(self.deadline)
+            elif self.windows_job is None:
+                raise RuntimeError("지원하는 소유 프로세스 정리 경계가 없습니다.")
             self.check()
             self.process = subprocess.Popen(command, cwd=self.request["repository"],
                                             stdin=subprocess.PIPE if self.gate_windows else subprocess.DEVNULL,
                                             stdout=subprocess.PIPE if capture else output,
                                             stderr=subprocess.PIPE if capture else subprocess.STDOUT,
                                             env=command_environment(args), close_fds=True, **options)
-            self.process_group = self.process.pid if os.name != "nt" else None
-            if self.tree:
-                self.tree.known[self.process.pid] = process_identity(self.process.pid)
             try:
                 if self.gate_windows:
                     try:
@@ -605,9 +718,13 @@ class Execution:
                     self.process.stdin.close()
                     self.process.stdin = None
                 while True:
-                    if self.tree:
-                        self.tree.observe()
                     self.check()
+                    if self.tree is not None:
+                        try:
+                            self.tree.observe(self.process, self.deadline)
+                        except TimeoutError:
+                            self.check()
+                            raise
                     try:
                         stdout, stderr = self.process.communicate(timeout=0.03)
                         code = self.process.returncode
@@ -703,7 +820,9 @@ def auxiliary_execution(request, deadline):
     if time.monotonic() >= deadline:
         raise TimeoutError("조회 실행 예산이 소진되었습니다.")
     if sys.platform == "darwin" and not process_identity(os.getpid(), deadline=deadline):
-        raise RuntimeError("조회 명령의 macOS Supervisor 소유 경계를 확인할 수 없습니다.")
+        raise RuntimeError("macOS 프로세스 조회(ps)가 제한되어 조회 명령의 Supervisor 소유 경계를 "
+                           "확인할 수 없습니다. 프로세스 조회가 허용된 환경에서 같은 Job ID로 status 또는 "
+                           "wait를 실행하세요.")
     directory = Path(tempfile.mkdtemp(prefix="primal-watch-query-")).resolve()
     windows_job = None
     execution = None
@@ -863,7 +982,7 @@ def execute_job(directory, request):
                           "exit_code": code, "final_baseline": after}
         else:
             result = ci.poll(lambda args, timeout: call_bounded(execution, args, timeout),
-                             execution.check, execution.deadline, request["ci_target"])
+                             execution.check_cancel, execution.deadline, request["ci_target"])
     except ci.TargetChanged as error:
         result = {"status": "STALE", "exit_code": None, "error": str(error)}
     except StopRequested as error:

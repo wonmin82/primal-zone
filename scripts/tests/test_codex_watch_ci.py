@@ -116,14 +116,22 @@ class CIWatchTests(unittest.TestCase):
     def test_ambiguous_commit_association_cannot_select_a_pr_trigger(self):
         second = {**self.pr, "number": 8, "base": {**self.pr["base"], "ref": "release"}}
         self.run["event"] = "pull_request"
-        path = f"repos/owner/project/commits/{HEAD}/pulls?per_page=100"
-        self.responses[path] = [response([self.pr, second]), response([self.pr])]
-        with self.assertRaises(ci.TargetChanged):
+        with self.assertRaisesRegex(ci.TargetChanged, "--pr.*gh pr checks"):
             self.pin(pr=7)
-        with self.assertRaises(ci.TargetChanged):
+        self.assertEqual([endpoint for _, endpoint, _ in self.calls], [RUN_PATH, PR_PATH])
+        self.run["pull_requests"] = [self.pr, second]
+        with self.assertRaisesRegex(ci.TargetChanged, "여러 PR"):
             self.pin(pr=7)
         self.run["pull_requests"] = [self.pr]
         self.assertEqual(self.pin(pr=7)["pr"], 7)
+
+    def test_unattributed_pr_event_can_be_watched_by_run_only(self):
+        self.run["event"] = "pull_request"
+        target = self.pin()
+        result = self.poll(target)
+        self.assertEqual((result["status"], result["scope"], result["run"]["pr"]),
+                         ("PASSED", "specified_run_only", None))
+        self.assertEqual([endpoint for _, endpoint, _ in self.calls], [RUN_PATH, RUN_PATH])
 
     def test_admission_rejects_explicit_mismatch_and_detects_read_races(self):
         normalized = self.pin(repo="Owner/Project", sha=HEAD.upper(), pr=7, pr_head_sha=HEAD.upper())
@@ -164,11 +172,12 @@ class CIWatchTests(unittest.TestCase):
         self.responses[RUN_PATH] = [
             response({}, status=503), TimeoutError(),
             (1, b"", b"Get api.github.com: dial tcp: lookup api.github.com: no such host"),
+            response({}, status=502), response({}, status=503),
             response({**self.run, "status": "in_progress", "conclusion": None}),
         ]
         self.calls.clear()
         self.assertEqual(self.poll(target)["status"], "PASSED")
-        self.assertEqual([started for started, _, _ in self.calls], [100, 115, 130, 145, 160])
+        self.assertEqual([started for started, _, _ in self.calls], [100, 115, 130, 145, 160, 175, 190])
 
     def test_rate_limit_respects_server_delay_and_lookup_deadline(self):
         target = self.pin()
@@ -179,24 +188,48 @@ class CIWatchTests(unittest.TestCase):
         self.calls.clear()
         self.responses[RUN_PATH] = [response({}, status=403, headers="X-RateLimit-Remaining: 0\r\n"
                                             "X-RateLimit-Reset: 1200\r\n")]
-        self.assertEqual(self.poll(target, seconds=20)["query_error"], "rate_limit")
-        self.assertEqual(len(self.calls), 1)
+        start = self.clock.now
+        outcome = self.poll(target, seconds=20)
+        self.assertEqual((outcome["status"], outcome["query_error"], outcome["exit_code"]),
+                         ("ERROR", "rate_limit", None))
+        self.assertEqual([started for started, _, _ in self.calls], [start])
+        self.assertEqual(self.clock.now, start + 20)
 
-    def test_auth_malformed_and_persistent_transport_errors_are_not_remote_failures(self):
+    def test_auth_and_malformed_errors_fail_immediately(self):
         target = self.pin()
-        for errors, category, attempts in (
-            ([response({}, status=401)], "authorization", 1),
-            ([response({}, status=403)], "authorization", 1),
-            ([response({**self.run, "status": ["completed"]})], "response", 1),
-            ([response({}, status=503)] * 5, "server", 4),
+        for error, category in (
+            (response({}, status=401), "authorization"),
+            (response({}, status=403), "authorization"),
+            (response({**self.run, "status": ["completed"]}), "response"),
         ):
-            with self.subTest(category=category, attempts=attempts):
-                self.responses[RUN_PATH] = errors
+            with self.subTest(category=category):
+                self.responses[RUN_PATH] = [error]
                 self.calls.clear()
                 outcome = self.poll(target)
                 self.assertEqual((outcome["status"], outcome["query_error"], outcome["exit_code"]),
                                  ("ERROR", category, None))
-                self.assertEqual(len(self.calls), attempts)
+                self.assertEqual(len(self.calls), 1)
+
+    def test_persistent_transient_error_uses_remaining_deadline(self):
+        target = self.pin()
+        self.responses[RUN_PATH] = [response({}, status=503)] * 6
+        self.calls.clear()
+        outcome = self.poll(target, seconds=76)
+        self.assertEqual((outcome["status"], outcome["query_error"], outcome["exit_code"]),
+                         ("ERROR", "server", None))
+        self.assertIn("감시 기한", outcome["error"])
+        self.assertEqual([started for started, _, _ in self.calls], [100, 115, 130, 145, 160, 175])
+        self.assertEqual(self.calls[-1][2], 1)
+        self.assertEqual(self.clock.now, 176)
+
+    def test_retry_does_not_adopt_changed_attempt(self):
+        target = self.pin()
+        self.responses[RUN_PATH] = [response({}, status=503),
+                                    response({**self.run, "run_attempt": 2})]
+        self.calls.clear()
+        outcome = self.poll(target)
+        self.assertEqual((outcome["status"], outcome["attempt"]), ("STALE", 1))
+        self.assertEqual([started for started, _, _ in self.calls], [100, 115])
 
     def test_distinguishes_remote_conclusions_and_local_budget(self):
         target = self.pin()
@@ -220,10 +253,14 @@ class CIWatchTests(unittest.TestCase):
             if self.clock.now >= 101:
                 raise InterruptedError("fixture cancel")
 
-        with patch.dict(self.run, {"status": "in_progress", "conclusion": None}):
+        for response_value in (response({**self.run, "status": "in_progress", "conclusion": None}),
+                               response({}, status=429, headers="Retry-After: 25\r\n")):
+            self.clock.now = 100
+            self.calls.clear()
+            self.responses[RUN_PATH] = [response_value]
             with self.assertRaises(InterruptedError):
                 self.poll(target, check=cancel)
-        self.assertEqual(len(self.calls), 1)
+            self.assertEqual(len(self.calls), 1)
 
     def test_release_dispatch_does_not_require_an_allowlist_or_pr_lookup(self):
         self.run.update(event="workflow_dispatch", path=".github/workflows/release-validation.yml",

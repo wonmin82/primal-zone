@@ -7,10 +7,12 @@ from email.utils import parsedate_to_datetime
 
 POLL_INTERVAL = 15
 QUERY_TIMEOUT = 10
-MAX_TRANSIENT_ERRORS = 4
 _RUN_FIELDS = ("repo", "repository_id", "run_id", "attempt", "sha", "workflow_id",
                "workflow_path", "event", "head_repository", "head_repository_id", "head_branch")
 _PR_FIELDS = ("pr", "pr_head_sha", "pr_base_ref", "pr_head_ref", "pr_head_repo", "pr_head_repo_id")
+_PR_EVENTS = {"pull_request", "pull_request_target"}
+_RUN_ONLY_GUIDANCE = ("--pr과 --pr-head-sha를 생략하면 지정 Run만 검증합니다. "
+                      "PR의 현재 HEAD와 필수 검사는 GitHub PR 또는 gh pr checks에서 별도로 확인하세요.")
 _IN_PROGRESS = {"requested", "waiting", "pending", "queued", "in_progress"}
 _CONCLUSIONS = {"success": "PASSED", "failure": "FAILED", "action_required": "FAILED",
                 "startup_failure": "FAILED", "cancelled": "CANCELLED", "timed_out": "TIMED_OUT"}
@@ -222,6 +224,8 @@ def _matches_direct_link(link, run, pr):
 
 def _verify_pr_link(call, deadline, run, links, pr, base_sha):
     if links:
+        if run["event"] in _PR_EVENTS and len({link["number"] for link in links}) > 1:
+            raise TargetChanged(f"Run에 여러 PR 연결이 있어 트리거 PR을 확정할 수 없습니다. {_RUN_ONLY_GUIDANCE}")
         direct = next((link for link in links if link["number"] == pr["pr"]
                        and _matches_direct_link(link, run, pr)), None)
         if direct is None:
@@ -244,14 +248,15 @@ def _verify_commit_link(call, deadline, run, pr):
             != (pr["pr_head_repo"], pr["pr_head_repo_id"], pr["pr_head_ref"])):
         raise TargetChanged("Run의 Source Repository 또는 Branch가 PR과 일치하지 않습니다.")
     repo, sha = run["repo"], run["sha"]
+    if run["event"] in _PR_EVENTS and sha == pr["pr_head_sha"]:
+        # 커밋 목록에는 닫힌 PR이 빠질 수 있어 트리거의 귀속을 증명할 수 없다.
+        raise TargetChanged(f"Run의 직접 PR 연결이 없고 Run SHA가 PR HEAD와 같습니다. "
+                            f"PR 귀속을 확인할 수 없습니다. {_RUN_ONLY_GUIDANCE}")
     associated = _query(call, deadline, f"repos/{repo}/commits/{sha}/pulls?per_page=100")
     if not isinstance(associated, list) or not all(isinstance(link, dict) and _positive(link.get("number"))
                                                    for link in associated):
         raise QueryError("GitHub Commit과 PR의 연결 응답 오류")
-    if run["event"] in {"pull_request", "pull_request_target"}:
-        if sha == pr["pr_head_sha"]:
-            # 커밋 목록에는 닫힌 PR이 빠질 수 있어 트리거의 귀속을 증명할 수 없다.
-            raise TargetChanged("Run과 PR의 직접 연결 또는 PR별 합성 Merge 근거가 필요합니다.")
+    if run["event"] in _PR_EVENTS:
         merge_ref = _object(_query(call, deadline, f"repos/{repo}/git/ref/pull/{pr['pr']}/merge"))
         if (merge_ref.get("ref") != f"refs/pull/{pr['pr']}/merge"
                 or _object(merge_ref.get("object")).get("sha") != sha):
@@ -330,7 +335,6 @@ def verify(call, deadline, target):
 
 def poll(call, check, deadline, target):
     validate_target(target)
-    errors = 0
     checked_pr = False
     result = {"exit_code": None, "scope": "specified_run_only", "attempt": target["attempt"]}
     last_error = None
@@ -350,14 +354,12 @@ def poll(call, check, deadline, target):
                     raise QueryError("원격 CI Conclusion에 대한 명확한 검사 결과가 없습니다.")
                 return {**result, "status": outcome, "exit_code": 0 if outcome == "PASSED" else 1,
                         "run": {**run, **pr}}
-            errors = 0
             last_error = None
         except TargetChanged as error:
             return {**result, "status": "STALE", "error": str(error)}
         except QueryError as error:
-            errors += 1
             last_error = error
-            if error.retry_after is None or errors >= MAX_TRANSIENT_ERRORS:
+            if error.retry_after is None:
                 break
             delay = error.retry_after
         wake = min(deadline, time.monotonic() + delay)
@@ -365,5 +367,8 @@ def poll(call, check, deadline, target):
             check()
             time.sleep(min(0.2, remaining))
     if last_error is not None:
-        return {**result, "status": "ERROR", "error": str(last_error), "query_error": last_error.category}
+        message = str(last_error)
+        if time.monotonic() >= deadline:
+            message = f"CI 감시 기한까지 조회를 완료하지 못했습니다. 마지막 오류는 {message}입니다."
+        return {**result, "status": "ERROR", "error": message, "query_error": last_error.category}
     return {**result, "status": "TIMED_OUT", "error": "CI 감시 실행 제한에 도달했습니다."}

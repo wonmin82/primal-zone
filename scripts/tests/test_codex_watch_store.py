@@ -2,6 +2,8 @@
 
 import concurrent.futures
 import errno
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -31,12 +33,17 @@ class WatchStoreTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, timeout=10)
 
-    def prepare(self, root=None, *, kind="local", repo="owner/repo"):
+    def prepare(self, root=None, *, kind="local", repo="owner/repo", path_key=False):
         root = root or self.root
-        request = {"repository": str(root), "checkout_identity": store.checkout_identity(root),
+        identity = store.checkout_identity(root)
+        request = {"repository": identity["checkout"], "checkout_identity": identity,
                    "kind": kind, "ci_target": {"repo": repo, "run_id": 1234, "attempt": 1},
                    "job_id": uuid.uuid4().hex, "ready_deadline": time.monotonic() + 10}
-        request["reservation_key"] = store.reservation_key(request)
+        if path_key:
+            request["reservation_key"] = hashlib.sha256(
+                json.dumps(["local", os.path.normcase(request["repository"])]).encode()).hexdigest()
+        else:
+            request["reservation_key"] = store.reservation_key(request)
         directory = store.job_directory(root, request["job_id"])
         directory.mkdir(mode=0o700)
         return directory, store.prepare_job(directory, request)
@@ -58,14 +65,84 @@ class WatchStoreTests(unittest.TestCase):
         left, local = self.prepare()
         right, other = self.prepare(linked)
         self.assertNotEqual(local["reservation_key"], other["reservation_key"])
-        self.assertIsNone(store.reserve(left, local))
-        self.assertIsNone(store.reserve(right, other))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(lambda pair: store.reserve(*pair), [(left, local), (right, other)])),
+                             [None, None])
 
         legacy = linked / "work" / "codex-watch"
         legacy.mkdir(parents=True)
         (legacy / ".active-legacy.json").write_text("{}", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "구버전 활성 등록"):
+        with self.assertRaisesRegex(ValueError, r"구버전 활성 등록.*\.active-legacy\.json"):
             store.check_legacy(self.root)
+
+    def test_relative_and_symlink_paths_share_local_reservation(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        relative = Path(os.path.relpath(nested / "..", Path.cwd()))
+        first = self.prepare(relative)
+        second = self.prepare(self.root)
+        self.assertEqual(first[1]["repository"], second[1]["repository"])
+        self.assertIsNone(store.reserve(*first))
+        self.assertEqual(store.reserve(*second), first[1])
+        if os.name != "nt":
+            alias = self.base / "alias"
+            alias.symlink_to(self.root, target_is_directory=True)
+            third = self.prepare(alias)
+            self.assertEqual(store.reserve(*third), first[1])
+
+    def test_case_insensitive_alias_shares_local_reservation(self):
+        alias = self.root.with_name(self.root.name.upper())
+        if not alias.exists() or not alias.samefile(self.root):
+            self.skipTest("대소문자를 구별하는 파일 시스템")
+        first = self.prepare()
+        second = self.prepare(alias)
+        self.assertEqual(first[1]["checkout_identity"], second[1]["checkout_identity"])
+        self.assertIsNone(store.reserve(*first))
+        self.assertEqual(store.reserve(*second), first[1])
+
+    def test_moved_worktree_and_recreated_path_do_not_take_over_active_job(self):
+        original = self.base / "original"
+        moved = self.base / "moved"
+        self.git("worktree", "add", "--detach", str(original))
+        owner = self.prepare(original)
+        self.assertIsNone(store.reserve(*owner))
+        self.git("worktree", "move", str(original), str(moved))
+        moved_request = self.prepare(moved)
+        self.assertEqual(moved_request[1]["reservation_key"], owner[1]["reservation_key"])
+        self.assertNotEqual(moved_request[1]["repository"], owner[1]["repository"])
+        self.assertEqual(store.reserve(*moved_request), owner[1])
+        self.git("worktree", "add", "--detach", str(original))
+        recreated = self.prepare(original)
+        self.assertNotEqual(recreated[1]["reservation_key"], owner[1]["reservation_key"])
+        self.assertEqual(store.reserve(*recreated), owner[1])
+        self.assertEqual(store.reservation_status(*recreated), "RELEASED")
+        self.assertEqual(store.reservation_status(*owner), "HELD")
+        store.validate_request_location(self.root, *owner)
+
+    def test_path_key_job_preserves_old_record_and_blocks_new_reservation(self):
+        previous = self.prepare(path_key=True)
+        active = previous[0].parent / "active"
+        active.mkdir()
+        old_link = active / (previous[1]["reservation_key"] + ".json")
+        source = previous[0] / "request.json"
+        old_bytes = source.read_bytes()
+        os.link(source, old_link)
+        store.validate_request_location(self.root, *previous)
+        updated = self.prepare()
+        self.assertNotEqual(updated[1]["reservation_key"], previous[1]["reservation_key"])
+        self.assertEqual(store.reserve(*updated), previous[1])
+        self.assertEqual(store.reservation_status(*previous), "HELD")
+        self.assertTrue(old_link.samefile(source))
+        self.assertEqual(source.read_bytes(), old_bytes)
+
+    def test_uncertain_compatibility_scan_keeps_own_reservation(self):
+        candidate = self.prepare()
+        active = candidate[0].parent / "active"
+        active.mkdir()
+        (active / ("1" * 64 + ".json")).write_text("invalid", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, candidate[1]["reservation_key"]):
+            store.reserve(*candidate)
+        self.assertEqual(store.reservation_status(*candidate), "HELD")
 
     def test_competing_hard_links_and_uncertain_creation_preserve_reservation(self):
         first, second = (self.prepare() for _ in range(2))

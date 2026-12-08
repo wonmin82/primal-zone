@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -188,6 +189,20 @@ def _directory_id(path, *, owned=True):
         return _identity(_check(os.fstat(descriptor), stat.S_ISDIR, owned=owned))
 
 
+def _checkout_path(path):
+    """Darwin의 경로 별칭은 실제 열린 디렉터리의 이름으로 정규화한다."""
+    with _open_directory(path) as descriptor:
+        identity = _identity(_check(os.fstat(descriptor), stat.S_ISDIR, owned=True))
+        if sys.platform == "darwin":
+            import fcntl
+
+            name = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+            path = Path(os.fsdecode(name))
+            if not path.is_absolute() or _identity(_checked_stat(path, stat.S_ISDIR, owned=True)) != identity:
+                raise ValueError("열린 Checkout 경로의 정체성을 확인할 수 없습니다.")
+        return path, identity
+
+
 def _mkdir(path):
     with _open_directory(path.parent) as parent:
         try:
@@ -229,12 +244,17 @@ def checkout_identity(root):
         break
     else:
         raise ValueError("Git 작업 Checkout을 찾을 수 없습니다.")
+    checkout, checkout_id = _checkout_path(checkout)
+    git_file = checkout / ".git"
     if _safe_type(info, stat.S_ISDIR):
         common = git_dir = git_file
+        common_id = git_dir_id = _directory_id(git_dir)
     else:
-        git_dir = _git_path(git_file, b"gitdir: ")
-        common = _git_path(git_dir / "commondir")
-        if git_dir.parent != common / "worktrees" or _git_path(git_dir / "gitdir") != git_file:
+        git_dir, git_dir_id = _checkout_path(_git_path(git_file, b"gitdir: "))
+        common, common_id = _checkout_path(_git_path(git_dir / "commondir"))
+        backlink = _git_path(git_dir / "gitdir")
+        if (git_dir.parent != common / "worktrees" or backlink.name != ".git"
+                or _checkout_path(backlink.parent) != (checkout, checkout_id)):
             raise ValueError("Linked worktree와 Git 관리 경로가 서로 일치하지 않습니다.")
     if common.name != ".git":
         raise ValueError("Primary checkout이 소유하는 표준 Git 디렉터리가 필요합니다.")
@@ -253,9 +273,9 @@ def checkout_identity(root):
                     key, _, value = line.partition(b"=")
                     if key.strip() == b"worktree" or not re.fullmatch(rb"(?:false|no|off|0)(?:\s*[;#].*)?", value.strip()):
                         raise ValueError("bare 또는 별도 Git 작업 위치는 지원하지 않습니다.")
-    return {"checkout": str(checkout), "checkout_id": _directory_id(checkout),
-            "git_dir": str(git_dir), "git_dir_id": _directory_id(git_dir),
-            "common_dir": str(common), "common_id": _directory_id(common), "primary": str(common.parent)}
+    return {"checkout": str(checkout), "checkout_id": checkout_id,
+            "git_dir": str(git_dir), "git_dir_id": git_dir_id,
+            "common_dir": str(common), "common_id": common_id, "primary": str(common.parent)}
 
 
 def _store(identity, *, create):
@@ -310,19 +330,39 @@ def check_legacy(root):
             _directory_id(directory)
         except FileNotFoundError:
             continue
-        if any(path.name.startswith(".active-") and path.suffix == ".json" for path in directory.iterdir()):
-            raise ValueError("구버전 활성 등록이 남아 있습니다. 전체 Worktree의 실행 및 자원 정리를 확인하세요.")
+        for path in directory.iterdir():
+            if path.name.startswith(".active-") and path.suffix == ".json":
+                raise ValueError(f"구버전 활성 등록이 남아 있습니다: {path}. 실행 및 자원 정리를 확인하세요.")
 
 
 def reservation_key(request):
     if request["kind"] == "local":
-        key = ["local", os.path.normcase(request["repository"])]
+        identity = request["checkout_identity"]
+        ids = [identity.get(name) for name in ("common_id", "checkout_id", "git_dir_id")]
+        if any(not isinstance(value, list) or len(value) != 3 or type(value[0]) is not int
+               or type(value[1]) is not int or not value[1]
+               or (value[2] is not None and type(value[2]) not in {int, float}) for value in ids):
+            raise ValueError("로컬 예약에 필요한 Checkout 파일 정체성이 잘못되었습니다.")
+        key = ["local", *ids]
     elif request["kind"] == "ci":
         target = request["ci_target"]
         key = ["ci", target["repo"].lower(), target["run_id"], target["attempt"]]
     else:
         raise ValueError("지원하지 않는 예약 종류입니다.")
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def validate_reservation_key(request):
+    key = request.get("reservation_key")
+    if isinstance(key, str) and KEY_PATTERN.fullmatch(key):
+        if key == reservation_key(request):
+            return
+        if request["kind"] == "local":
+            # 과거 불변 기록의 읽기 및 원래 링크 확인에만 사용한다.
+            old_target = ["local", os.path.normcase(request["repository"])]
+            if key == hashlib.sha256(json.dumps(old_target).encode()).hexdigest():
+                return
+    raise ValueError("저장된 활성 예약 키가 잘못되었습니다.")
 
 
 def validate_request_location(root, directory, request):
@@ -332,8 +372,11 @@ def validate_request_location(root, directory, request):
         raise ValueError("지원하지 않는 Job 저장 형식입니다.")
     if not isinstance(saved, dict) or saved.keys() != identity.keys():
         raise ValueError("저장 요청의 Checkout 정체성이 잘못되었습니다.")
-    for name in ("common_dir", "common_id", "primary"):
-        if saved[name] != identity[name]:
+    if saved["common_id"] != identity["common_id"]:
+        raise ValueError("요청의 공용 저장소 정체성이 일치하지 않습니다.")
+    for name in ("common_dir", "primary"):
+        if (saved[name] != identity[name]
+                and _checkout_path(Path(saved[name])) != _checkout_path(Path(identity[name]))):
             raise ValueError("요청의 공용 저장소 정체성이 일치하지 않습니다.")
     checkout = request.get("repository")
     if (not isinstance(checkout, str) or not Path(checkout).is_absolute()
@@ -350,8 +393,7 @@ def validate_request_location(root, directory, request):
     job_id = request.get("job_id")
     if not isinstance(job_id, str) or not JOB_PATTERN.fullmatch(job_id) or directory != _store(identity, create=False) / job_id:
         raise ValueError("Job 디렉터리가 공용 저장 범위를 벗어났습니다.")
-    if request.get("reservation_key") != reservation_key(request):
-        raise ValueError("저장된 활성 예약 키가 잘못되었습니다.")
+    validate_reservation_key(request)
 
 
 def prepare_job(directory, request):
@@ -374,15 +416,13 @@ def prepare_job(directory, request):
 
 
 def _reservation_path(directory, request, *, create=False):
-    key = request.get("reservation_key")
-    if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key) or key != reservation_key(request):
-        raise ValueError("저장된 활성 예약 키가 잘못되었습니다.")
+    validate_reservation_key(request)
     active = directory.parent / "active"
     if create:
         _mkdir(active)
     else:
         _directory_id(active)
-    return active / (key + ".json")
+    return active / (request["reservation_key"] + ".json")
 
 
 def reservation_status(directory, request):
@@ -411,12 +451,60 @@ def owns_reservation(directory, request):
     return reservation_status(directory, request) == "HELD"
 
 
+def _active_request(path, directory):
+    existing = read_json(path)
+    job_id = existing.get("job_id")
+    if not isinstance(job_id, str) or not JOB_PATTERN.fullmatch(job_id) or job_id == directory.name:
+        raise ValueError("기존 예약의 Job 또는 예약 생성 결과를 확인할 수 없습니다.")
+    existing_directory = directory.parent / job_id
+    _directory_id(existing_directory)
+    if (existing.get("reservation_key") != path.stem
+            or existing.get("schema_version") != SCHEMA_VERSION
+            or read_json(existing_directory / "request.json") != existing):
+        raise ValueError("기존 예약과 불변 요청 소유권이 불일치합니다.")
+    if not owns_reservation(existing_directory, existing):
+        _checked_stat(path, stat.S_ISREG, owned=True)
+        raise ValueError("기존 예약과 불변 요청 소유권이 불일치합니다.")
+    return existing
+
+
+def _conflicting_local_request(target, directory, request):
+    """물리 키가 다른 예약도 재사용된 실행 경로에서는 겹칠 수 있다."""
+    current = Path(request["repository"])
+    for path in target.parent.iterdir():
+        if path == target:
+            continue
+        if path.suffix != ".json" or not KEY_PATTERN.fullmatch(path.stem):
+            raise ValueError("공용 활성 예약의 파일 이름을 확인할 수 없습니다.")
+        try:
+            existing = _active_request(path, directory)
+        except FileNotFoundError:
+            if not path.exists():
+                continue  # 다른 Worker가 자기 예약을 정상 해제했다.
+            raise
+        if existing["kind"] != "local":
+            continue
+        original = Path(existing["repository"])
+        if (existing["checkout_identity"]["checkout_id"] == request["checkout_identity"]["checkout_id"]
+                or original == current):
+            return existing
+        try:
+            if original.samefile(current):
+                return existing  # 이전 버전이 저장한 대소문자 또는 경로 별칭
+        except FileNotFoundError:
+            if not current.is_dir():
+                raise
+    return None
+
+
 def reserve(directory, request):
     """유일하게 link에 성공한 호출자만 Worker를 생성할 수 있다."""
     source = directory / "request.json"
     original = _checked_stat(source, stat.S_ISREG, owned=True)
     if original.st_nlink != 1 or read_json(source) != request:
         raise ValueError("새 요청 파일이 원래 요청과 일치하지 않거나 이미 예약되었습니다.")
+    if request.get("reservation_key") != reservation_key(request):
+        raise ValueError("새 Job에는 현재 예약 키가 필요합니다.")
     target = _reservation_path(directory, request, create=True)
     with _open_directory(directory) as source_dir, _open_directory(target.parent) as target_dir:
         try:
@@ -425,21 +513,21 @@ def reserve(directory, request):
             else:
                 os.link(source.name, target.name, src_dir_fd=source_dir, dst_dir_fd=target_dir, follow_symlinks=False)
         except FileExistsError:
-            existing = read_json(target)
-            job_id = existing.get("job_id")
-            if not isinstance(job_id, str) or not JOB_PATTERN.fullmatch(job_id) or job_id == directory.name:
-                raise ValueError("기존 예약의 Job 또는 예약 생성 결과를 확인할 수 없습니다.") from None
-            existing_directory = directory.parent / job_id
-            _directory_id(existing_directory)
-            if (existing.get("reservation_key") != request["reservation_key"]
-                    or existing.get("schema_version") != SCHEMA_VERSION
-                    or not owns_reservation(existing_directory, existing)
-                    or read_json(existing_directory / "request.json") != existing):
-                raise ValueError("기존 예약과 불변 요청 소유권이 불일치합니다.") from None
-            return existing
+            return _active_request(target, directory)
         if (_identity(_checked_stat(source, stat.S_ISREG, owned=True)) != _identity(original)
                 or not owns_reservation(directory, request)):
             raise ValueError("새 예약을 확정할 수 없습니다. 요청을 보존합니다.")
+        if request["kind"] != "local":
+            return None
+        try:
+            conflict = _conflicting_local_request(target, directory, request)
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            raise ValueError(f"기존 로컬 예약을 확인할 수 없습니다. 새 Worker 없이 예약을 보존합니다: {target}") from error
+        if conflict is not None:
+            # 링크를 공개한 뒤 검사해야 서로 다른 키를 사용한 두 요청도 함께 시작하지 못한다.
+            # 관측된 충돌에서만 새 Launcher 자신의 링크를 해제한다. 아직 Worker는 없다.
+            release_reservation(directory, request)
+            return conflict
     return None
 
 

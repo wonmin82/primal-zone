@@ -120,7 +120,10 @@ def present_result(directory, request, result, deadline, *, revalidate=True):
         }
     except (OSError, ValueError) as error:
         value["notification"] = {"status": "UNKNOWN", "error": str(error)}
-    if result["status"] != "PASSED" or not revalidate:
+    if result["status"] != "PASSED":
+        return value
+    if not revalidate:
+        value.update(status="COMPLETED", validation="NOT_CHECKED")
         return value
     try:
         if time.monotonic() >= deadline:
@@ -160,31 +163,27 @@ def status(root, job_id, *, deadline=None, revalidate=True):
         watch.store.validate_request_location(root, directory, request)
         if request["job_id"] != job_id:
             raise ValueError("Job 식별 정보 불일치")
-        reservation = observed_reservation(directory, request)
         result = original_result(directory, request)
-        if result is not None:
-            return {**present_result(directory, request, result, deadline, revalidate=revalidate),
-                    "reservation": reservation}
-        ready = ready_state(directory, request)
-        child = _workers.get(job_id)
-        if child is not None and child.poll() is not None:
-            observed = "INTERRUPTED"
-        elif not ready:
-            observed = "STARTING" if reservation == "HELD" and time.monotonic() < request["ready_deadline"] else "UNKNOWN"
-        else:
-            try:
-                lease = watch.store.observe_lease(directory, request)
-            except ValueError:
+        if result is None:
+            reservation = observed_reservation(directory, request)
+            ready = ready_state(directory, request)
+            child = _workers.get(job_id)
+            if child is not None and child.poll() is not None:
+                observed = "INTERRUPTED"
+            elif not ready:
+                observed = "STARTING" if reservation == "HELD" and time.monotonic() < request["ready_deadline"] else "UNKNOWN"
+            else:
+                try:
+                    lease = watch.store.observe_lease(directory, request)
+                except ValueError:
+                    if (result := original_result(directory, request)) is None:
+                        raise
+                else:
+                    observed = {"HELD": "RUNNING", "AVAILABLE": "INTERRUPTED", "UNKNOWN": "UNKNOWN"}[lease]
+                    if observed == "RUNNING" and reservation != "HELD":
+                        observed = "UNKNOWN"
+            if result is None:
                 result = original_result(directory, request)
-                if result is None:
-                    raise
-                return {**present_result(directory, request, result, deadline, revalidate=revalidate),
-                        "reservation": observed_reservation(directory, request)}
-            observed = {"HELD": "RUNNING", "AVAILABLE": "INTERRUPTED", "UNKNOWN": "UNKNOWN"}[lease]
-            if observed == "RUNNING" and reservation != "HELD":
-                # 종료하는 Worker가 결과 공개 후 예약을 해제했을 수 있다.
-                observed = "UNKNOWN"
-        result = original_result(directory, request)
         if result is not None:
             return {**present_result(directory, request, result, deadline, revalidate=revalidate),
                     "reservation": observed_reservation(directory, request)}
@@ -214,8 +213,9 @@ def await_ready(request, duplicate):
     root, job_id = Path(request["repository"]), request["job_id"]
     while True:
         value = status(root, job_id, revalidate=False)
-        if value["status"] == "RUNNING" or value["status"] in watch.TERMINAL:
-            return {**value, "duplicate": duplicate}
+        if "original_status" in value or value["status"] == "RUNNING" or value["status"] in watch.TERMINAL:
+            accepted = value["status"] == "RUNNING" or ("original_status" in value and value["ready"])
+            return {**value, "accepted": accepted, "duplicate": duplicate}
         remaining = request["ready_deadline"] - time.monotonic()
         if remaining <= 0:
             return {**value, "status": "UNKNOWN", "duplicate": duplicate,
@@ -280,17 +280,34 @@ def wait_for_result(root, job_id, timeout):
 def cancel(root, job_id):
     value = status(root, job_id, revalidate=False)
     if value["status"] in {"STARTING", "RUNNING"} and value.get("reservation") == "HELD":
-        path = watch.job_directory(root, job_id) / "cancel"
-        try:
-            path.touch(exist_ok=False)
-        except FileExistsError:
-            pass
-        return {**value, "cancel_requested": True, "remote_run_cancelled": False}
+        directory = watch.job_directory(root, job_id)
+        request = watch.read_json(directory / "request.json")
+        result = original_result(directory, request)
+        path = directory / "cancel"
+        if result is None:
+            created = False
+            try:
+                path.touch(exist_ok=False)
+                created = True
+            except FileExistsError:
+                pass
+            result = original_result(directory, request)
+            if result is None:
+                return {**value, "cancel_requested": True, "remote_run_cancelled": False}
+            if created:
+                path.unlink(missing_ok=True)
+        value = {**present_result(directory, request, result, 0, revalidate=False),
+                 "reservation": observed_reservation(directory, request)}
+    if "original_status" in value:
+        return {**value, "already_completed": True, "cancel_requested": False}
     return value
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="local/ci의 종료 코드 0은 접수입니다. 현재 성공은 status/wait로 확인하세요.",
+    )
     commands = parser.add_subparsers(dest="kind", required=True)
     local = commands.add_parser("local")
     local.add_argument("--command", choices=("test", "smoke", "smoke-full"), default="test")
@@ -309,8 +326,8 @@ def main(argv=None):
         command.add_argument("--thread")
         command.add_argument("--timeout", type=float)
         command.add_argument("--ready-timeout", type=float, default=5)
-    for name in ("status", "cancel"):
-        commands.add_parser(name).add_argument("job_id")
+    commands.add_parser("status", help="현재 상태를 조회하고 성공 결과를 재검증합니다.").add_argument("job_id")
+    commands.add_parser("cancel", help="활성 Job의 취소를 요청합니다. 완료 Job은 조회만 합니다.").add_argument("job_id")
     wait = commands.add_parser("wait", help="기존 Job의 최종 결과를 기다립니다.")
     wait.add_argument("job_id")
     wait.add_argument("--timeout", type=float, default=45, help="이번 결과 대기의 최대 초 (기본 45)")
@@ -328,10 +345,9 @@ def main(argv=None):
         if kind == "wait":
             return int(result["status"] != "PASSED")
         if kind == "cancel":
-            return int(not result.get("cancel_requested") and result["status"] != "PASSED")
+            return int(not result.get("cancel_requested") and result.get("original_status") != "PASSED")
         if kind in {"local", "ci"}:
-            return int(not (result["status"] in {"RUNNING", "PASSED"} or
-                            result.get("original_status") in watch.TERMINAL and result.get("ready") is True))
+            return int(not result.get("accepted"))
         return int(result["status"] not in {"STARTING", "RUNNING", "PASSED"})
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, watch.StopRequested) as error:
         print(json.dumps({"status": "ERROR", "error": str(error)}, ensure_ascii=False))

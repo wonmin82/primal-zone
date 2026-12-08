@@ -1,0 +1,147 @@
+"""Linux 소유 프로세스의 관측 불가, PID 재사용 및 회수 경계를 검증한다."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import codex_watch as watch  # noqa: E402
+
+
+class LinuxOwnershipTests(unittest.TestCase):
+    def test_absence_and_unavailable_proc_are_different(self):
+        with patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            with patch.object(os, "pidfd_open", create=True, side_effect=ProcessLookupError):
+                self.assertEqual(watch.linux_observation(123, "100"), ("EXITED", None))
+            with patch.object(os, "pidfd_open", return_value=17, create=True), patch.object(os, "close") as close:
+                self.assertEqual(watch.linux_observation(123, "100"), ("UNKNOWN", None))
+                close.assert_called_once_with(17)
+        with patch.object(Path, "read_bytes", side_effect=PermissionError):
+            self.assertEqual(watch.linux_observation(123, "100"), ("UNKNOWN", None))
+
+    def test_never_signals_reused_or_unverified_pid(self):
+        with patch.object(watch.signal, "pidfd_send_signal", create=True) as kill, \
+                patch.object(watch, "linux_process", side_effect=[
+                    ("S", os.getpid(), "200"), PermissionError(), ("S", os.getpid(), "100"),
+                ]):
+            watch.LinuxTree.terminate(123, "100", 17)
+            watch.LinuxTree.terminate(123, "100", 17)
+            watch.LinuxTree.terminate(123, None, 17)
+            kill.assert_not_called()
+
+    def test_initial_identity_unavailable_stays_unverified(self):
+        tree = watch.LinuxTree()
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        with patch.object(tree, "direct_children", return_value={123}), \
+                patch.object(os, "pidfd_open", return_value=17, create=True), patch.object(os, "close") as close, \
+                patch.object(watch, "linux_process", side_effect=PermissionError), \
+                patch.object(tree, "terminate") as terminate:
+            self.assertFalse(tree.cleanup(process, time.monotonic() + 0.025))
+            self.assertEqual(tree.known, {})
+            self.assertGreaterEqual(close.call_count, 1)
+            terminate.assert_not_called()
+
+    def test_known_identity_unavailable_stays_unverified(self):
+        process = Mock(pid=123)
+        process.poll.return_value = 0
+        for identity in (None, "100"):
+            with self.subTest(identity=identity):
+                tree = watch.LinuxTree()
+                tree.known[124] = (identity, 17)
+                with patch.object(tree, "observe", return_value=True), \
+                        patch.object(watch, "linux_process", side_effect=PermissionError), \
+                        patch.object(tree, "terminate") as terminate:
+                    self.assertFalse(tree.cleanup(process, time.monotonic() + 0.025))
+                    self.assertIn(124, tree.known)
+                    terminate.assert_not_called()
+
+    def test_recovers_then_reaps_only_on_actual_waitid_result(self):
+        tree = watch.LinuxTree()
+        tree.known = {124: ("100", 17), 125: ("200", 18)}
+        process = Mock(pid=123)
+        process.poll.return_value = 0
+        reads = {124: iter([PermissionError(), "S", "Z", "Z", "Z"]), 125: iter(["replaced"])}
+
+        def inspect(pid):
+            next_state = next(reads[pid])
+            if isinstance(next_state, Exception):
+                raise next_state
+            if next_state == "replaced":
+                return "S", 1, "201"
+            return next_state, os.getpid(), "100"
+
+        with patch.object(tree, "observe", return_value=True), patch.object(watch, "linux_process", side_effect=inspect), \
+                patch.object(tree, "terminate") as terminate, patch.object(os, "close") as close, \
+                patch.multiple(os, P_PIDFD=3, P_ALL=0, WEXITED=4, WNOHANG=1, WNOWAIT=8, create=True), \
+                patch.object(os, "waitid", create=True, side_effect=[
+                    None, ChildProcessError(), Mock(si_pid=124), ChildProcessError(),
+                ]) as reap:
+            self.assertTrue(tree.cleanup(process, time.monotonic() + 1))
+            terminate.assert_called_once_with(124, "100", 17)
+            self.assertEqual([call.args for call in reap.call_args_list], [(3, 17, 5)] * 3 + [(0, 0, 13)])
+            self.assertEqual({call.args[0] for call in close.call_args_list}, {17, 18})
+            self.assertFalse(tree.known)
+
+    def test_unrelated_children_are_neither_enrolled_nor_reaped(self):
+        tree = watch.LinuxTree()
+        tree.excluded = {126}
+        process = Mock(pid=123)
+        process.poll.return_value = 0
+        with patch.object(tree, "direct_children", return_value={126, 127}), \
+                patch.object(watch, "linux_process") as inspect, \
+                patch.object(os, "waitpid") as reap, patch.object(tree, "terminate") as terminate:
+            self.assertFalse(tree.cleanup(process, time.monotonic() + 0.025))
+            inspect.assert_not_called()
+            reap.assert_not_called()
+            terminate.assert_not_called()
+
+    def test_failed_cleanup_keeps_reservation_and_prevents_success(self):
+        directory = MagicMock()
+        (directory / "cancel").exists.return_value = False
+        request = {"kind": "local", "repository": "/fixture", "command": "test", "labels": [],
+                   "parallel": None, "reverse": False, "job_id": "fixture", "nonce": "fixture",
+                   "ready_deadline": time.monotonic() + 3, "timeout": 5, "baseline": "same", "python": sys.executable}
+        execution = Mock()
+        execution.run.return_value = (0, b"", b"")
+        execution.cleanup.return_value = False
+        with patch.object(watch, "verify_execution_checkout"), patch.object(watch, "enable_subreaper"), \
+                patch.object(watch, "WindowsJob"), patch.object(watch, "process_identity", return_value="fixture"), \
+                patch.object(watch, "Execution", return_value=execution), patch.object(watch, "snapshot", return_value="same"), \
+                patch.object(watch, "atomic_json"), patch.object(watch.store, "owns_reservation", return_value=True), \
+                patch.object(watch, "write_result") as result, patch.object(watch, "notify", return_value=True), \
+                patch.object(watch.store, "release_reservation") as release:
+            watch.execute_job(directory, request)
+            value = result.call_args.args[2]
+            self.assertEqual(value["status"], "ERROR")
+            self.assertFalse(value["cleanup_verified"])
+            self.assertEqual(value["exit_code"], 0)
+            release.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 커널 Subreaper 검사")
+    def test_kernel_adopts_and_reaps_detached_grandchild(self):
+        with tempfile.TemporaryDirectory() as work:
+            marker = Path(work) / "grandchild.pid"
+            scripts = Path(watch.__file__).parent
+            command = ("import pathlib, subprocess, sys; "
+                       "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'], "
+                       "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                       f"pathlib.Path({str(marker)!r}).write_text(str(p.pid))")
+            fixture = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(scripts)!r})
+import codex_watch as watch
+watch.enable_subreaper()
+directory = Path({work!r})
+execution = watch.Execution(directory, {{"timeout": 3, "repository": {work!r}}})
+code, _, _ = execution.run([sys.executable, "-c", {command!r}])
+assert code == 0 and execution.cleanup_verified
+assert watch.linux_process(int((directory / "grandchild.pid").read_text())) is None
+"""
+            subprocess.run([sys.executable, "-c", fixture], check=True, timeout=12)

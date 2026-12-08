@@ -16,11 +16,11 @@ uv run python scripts/codex_wait.py cancel JOB_ID
 
 로컬 기본 명령은 `test`이며 label, `--parallel`, `--reverse`는 테스트에만 적용된다. `--release`는 CI 감시 제한을 90분으로 설정한다. 취소는 소유권이 확인된 Job에 협력적 요청을 남긴다. 원격 Run은 그대로 실행된다.
 
-`--sha`는 Run SHA다. `--pr-head-sha`는 `--pr`과 함께 지정하고 합성 Merge SHA와 구별한다. 생략한 Attempt는 접수 전에 고정한다. PR HEAD가 생략되면 Run과 현재 HEAD의 연관 근거가 확인되어야 한다. 감시기는 기존 gh 인증으로 저장소, Run, Attempt, Workflow 및 Event와 필요한 PR·소스·대상 연결을 확인한다. 일시 연결 오류, 5xx, 확인된 Rate limit, 개별 조회 제한은 남은 시간 안에서 재시도한다. 조회 실패는 ERROR, 검증 대상 변경은 STALE이다. 원격 실패·취소·시간 초과는 각각 FAILED·CANCELLED·TIMED_OUT으로 표시한다. Run이 PR 이벤트에서 시작됐고 직접 연결이 생략된 경우 PR별 합성 Merge ref로 연결을 입증해야 한다. GitHub가 Run HEAD와 커밋의 관련 PR 목록만 제공한 경우 `--pr`을 생략해 해당 Run만 추적할 수 있다. Run 성공의 범위는 지정한 Run 하나다. PR 필수 검사는 별도 확인한다.
+`--sha`는 Run SHA다. `--pr-head-sha`는 `--pr`과 함께 지정하고 합성 Merge SHA와 구별한다. 생략한 Attempt는 접수 전에 고정한다. PR HEAD가 생략되면 Run과 현재 HEAD의 연관 근거가 확인되어야 한다. 감시기는 기존 gh 인증으로 저장소, Run, Attempt, Workflow 및 Event와 필요한 PR·소스·대상 연결을 확인한다. 일시 연결 오류, 5xx, 확인된 Rate limit, 개별 조회 제한은 같은 Run과 Attempt에서 전체 실행 기한까지 재시도한다. 서버 대기 지시와 개별 조회 기한을 적용하고 취소 요청을 확인한다. 조회 실패는 ERROR, 검증 대상 변경은 STALE이다. 원격 실패·취소·시간 초과는 각각 FAILED·CANCELLED·TIMED_OUT으로 표시한다. Run이 PR 이벤트에서 시작됐고 직접 연결이 생략된 경우 PR별 합성 Merge ref로 연결을 입증해야 한다. GitHub가 Run HEAD와 커밋의 관련 PR 목록만 제공한 경우 `--pr`과 `--pr-head-sha`를 생략해 해당 Run만 추적할 수 있다. Run 단독 성공은 해당 PR의 귀속이나 현재 PR HEAD를 증명하지 않는다. 현재 PR HEAD와 GitHub의 필수 Job은 PR의 Checks 탭 또는 `gh pr checks PR_NUMBER --required`로 별도 확인한다.
 
 ## 접수와 상태
 
-불변 `request.json`과 같은 파일을 Hard link로 `active/KEY.json`에 예약한다. 동일 Execution checkout의 로컬 검사는 하나만 예약된다. CI 키는 저장소와 Run ID 및 Attempt다. 활성 요청과 실행 의미가 같으면 Job을 재사용하고 설정이 충돌하면 시작을 거절한다. 최초 알림 대상과 준비 제한은 재사용 시 유지된다.
+불변 `request.json`과 같은 파일을 Hard link로 `active/KEY.json`에 예약한다. 동일한 물리 Execution checkout의 로컬 검사는 하나만 예약된다. Git 공용 디렉터리, Checkout, Git 관리 디렉터리의 파일시스템 정체성을 예약 키로 사용한다. 실행 경로를 재사용한 경우 이전 활성 예약과도 충돌을 검사한다. CI 키는 저장소와 Run ID 및 Attempt다. 활성 요청과 실행 의미가 같으면 Job을 재사용하고 설정이 충돌하면 시작을 거절한다. 최초 알림 대상과 준비 제한은 재사용 시 유지된다.
 
 Worker는 예약과 `worker.lock` 배타 Lease를 확보한 뒤 실행 경계를 준비한다. READY는 준비 기한 안에 검사 책임을 인수하고 그 사실을 기록한 상태다. 실제 검사 프로세스 시작은 이후에 일어난다. 조회자는 READY 전에 잠금을 시도하지 않는다. READY 이후 POSIX flock 또는 Windows LockFileEx의 비차단 공유 잠금으로 관측한다. 잠금 충돌은 Worker 활동의 근거이며 공유 조회자끼리는 충돌하지 않는다.
 
@@ -30,11 +30,15 @@ Worker는 예약과 `worker.lock` 배타 Lease를 확보한 뒤 실행 경계를
 | RUNNING | READY 및 배타 Lease 확인 |
 | UNKNOWN | 준비 여부 또는 Lease 관측 불가 |
 | INTERRUPTED | Worker 종료 또는 READY 이후 Lease 해제가 확인되었고 결과 파일이 없음 |
-| PASSED | 원래 성공과 현재 검증 대상 일치 |
+| COMPLETED | 접수 또는 완료 취소 응답에서 원래 성공을 확인함. 현재 유효성은 NOT_CHECKED |
+| PASSED | 원래 성공과 현재 검증 대상 일치. 현재 유효성은 VALID |
 | STALE | 확정 검증 기준 불일치 |
 | ERROR | 실행, 무결성, 또는 현재 유효성 검증 오류 |
 
-`status`는 STARTING, RUNNING, 현재 PASSED에서 0을 반환한다. `local`과 `ci`의 0은 접수 또는 유효한 기존 Job 재사용을 뜻한다. `wait`는 현재 PASSED에서만 0을 반환한다. `cancel`은 취소 요청 접수 또는 이미 성공한 Job에서 0을 반환한다. 그 밖의 비성공은 1, CLI 구문 오류는 2다. 원래 검사 종료 코드는 결과의 `exit_code`에서 확인한다.
+- `local`과 `ci`의 0과 `accepted: true`는 준비된 Job의 접수 또는 일치하는 기존 Job을 받았다는 뜻이다. 이미 결과가 있어도 성공 여부의 현재 재검증은 `status`와 `wait`에서 수행한다.
+- `status`는 STARTING, RUNNING, 현재 PASSED에서 0을 반환한다. `wait`는 현재 PASSED에서만 0을 반환한다.
+- `cancel`은 활성 Job의 취소 요청이 접수됐거나 이미 원래 성공이 기록된 Job이면 0을 반환한다. 완료 Job에는 `already_completed: true`, `cancel_requested: false`를 반환하며 기존 실패 Job의 종료 코드는 1이다.
+- 그 밖의 비성공은 1, CLI 구문 오류는 2다. 원래 검사 종료 코드는 결과의 `exit_code`에서 확인한다.
 
 같은 턴에서 결과까지 필요하면 Job ID를 기록하고 `wait JOB_ID`를 사용한다. STARTING, RUNNING, UNKNOWN은 같은 Job에서 기다린다. 대기 만료는 `wait_expired: true`로 표시된다. Launcher 준비 대기와 조회 대기 만료 뒤에도 같은 Job ID로 결과를 확인할 수 있다.
 
@@ -62,21 +66,37 @@ Worker는 검사 자원 정리 후 결과를 확정한다. 이후 최초 요청�
 
 준비와 실행 제한은 READY 책임 인수 시점으로 구분한다. `wait` 제한에는 현재 유효성 재검증이 포함된다. 하위 명령은 상위 남은 시간과 자체 제한을 적용하며 이미 시작한 소유 자원의 정리에 별도 예산을 사용한다. OS 스케줄링, 파일시스템 정체, 프로세스 생성이 지연되면 실제 반환 시간이 달라질 수 있다.
 
-로컬 검사와 CI의 단기 명령 모두 기존 실행 경계의 자손 정리 방식을 사용한다. macOS는 Supervisor 및 Session/Process Group, Linux는 Subreaper와 자손 추적, Windows는 Job Object를 사용한다. macOS Smoke는 활성 예약, 원래 checkout, 실행 경계 nonce, Supervisor 소유권 및 현재 Session/Group을 확인한 뒤 그룹을 상속한다. 조회자만 `ps`가 제한된 경우 READY 이후 활동 관측은 파일 잠금으로 수행한다. 소유 경계를 확인할 수 없는 Worker나 재검증 환경은 오류를 보고한다.
+로컬 검사와 CI의 단기 명령 모두 기존 실행 경계의 자손 정리 방식을 사용한다. macOS는 Supervisor 및 Session/Process Group, Linux는 Subreaper와 pidfd 기반 자손 추적, Windows는 Job Object를 사용한다. macOS Smoke는 활성 예약, 원래 checkout, 실행 경계 nonce, Supervisor 소유권 및 현재 Session/Group을 확인한 뒤 그룹을 상속한다. 조회자만 `ps`가 제한된 경우 READY 이후 활동 관측은 파일 잠금으로 수행한다. 소유 경계를 확인할 수 없는 Worker나 재검증 환경은 오류를 보고한다. Linux에서 pidfd 회수를 지원하는 커널과 자손의 /proc 식별 정보가 필요하다. 조회 실패는 종료로 처리하지 않는다. 정리 기한까지 자손의 종료 또는 회수가 확인되지 않으면 비성공 결과를 남기고 예약을 유지한다.
+
+### macOS Codex 기본 샌드박스에서 결과 확인
+
+실행 중인 Job은 기본 샌드박스의 여러 조회자가 `status JOB_ID`와 `wait JOB_ID`로 관측할 수 있다. 종료 후 Git 또는 GitHub 보조 조회에는 자손 정리 경계가 필요하다. 보조 조회를 시작하는 환경에서 `ps`가 제한되면 원래 성공은 `original_status: PASSED`, 현재 응답은 `status: ERROR`와 `validation: UNVERIFIED`로 표시된다. `reason`에서 재검증을 막은 원인을 확인한다.
+
+같은 Job ID를 기록해 두고, 기존 Supervisor 경계를 구성할 수 있는 macOS 터미널 또는 사용자가 승인한 실행 환경에서 같은 `status JOB_ID`나 `wait JOB_ID`를 실행한다. 별도 실행 권한이 필요한 경우 그 환경의 일반 승인 절차를 따른다. 이 조회는 저장된 결과와 현재 검증 대상만 확인하며, 검사를 재실행하거나 예약 정리를 요청할 필요가 없다.
 
 ## 전환과 복구
 
-전환 전 관련 Worktree 전체의 구버전 `.active-KEY.json`을 확인하고 해당 Job의 완료 또는 안전한 취소와 검사·알림 자원 정리를 확인한다. 기존 기록을 보존한 뒤 버전을 통일한다. 구버전 활성 등록 또는 정리를 확인할 수 없는 등록이 남아 있으면 신규 접수가 거절된다. 구버전 결과는 과거 이력으로 보존한다. 전환 후 구버전은 실행하지 않는다. 혼합 버전의 동시 실행은 서로의 예약을 완전히 인식하지 못한다.
+전환 작업은 감시기를 시작하는 Launcher를 모두 중지하고, 관련 Worktree에서 예약을 추가·변경하는 작업도 일시 중단한 뒤 진행한다. `git worktree list --porcelain`에서 Primary checkout과 각 Linked worktree의 경로를 확인한다. 이동했거나 접근할 수 없는 등록 Worktree는 먼저 원래 위치와 Job 기록을 확인한다.
 
-강제 종료, 손상, 불명확한 예약 생성 또는 정리 미확인 상태에서 자동 재실행과 자동 예약 제거는 수행하지 않는다. 운영자는 해당 요청·로그·결과와 소유 자원의 종료를 확인하고 관련 실행이나 예약 변경과의 경합을 중단한 뒤 해당 예약 하나만 보존·정리한다. 롤백 전에도 신규 Worker 종료와 소유 자원 정리를 확인하고 기록을 보존한다.
+1. 각 Checkout의 `work/codex-watch/`에서 구버전 `.active-KEY.json` 파일을 한 건씩 읽어 `job_id`를 확인한다. 같은 Checkout의 `work/codex-watch/JOB_ID/`에서 `request.json`, `result.json`, `output.log`, 알림 및 실행 경계 기록을 대조한다. 공용 저장소의 `active/KEY.json`은 해당 Job `request.json`의 Hard link다. 경로 문자열이나 파일명만으로 소유를 판단하지 않는다.
+2. 원래 감시기와 원래 실행 환경에서 Worker의 완료 또는 승인된 취소와 검사·알림 자원의 정리를 확인한다. `ERROR`, 결과 누락 또는 Lease 해제만으로는 정리 완료를 판단할 수 없다. 기록에 나오는 PID는 시작 정체성과 소유 실행 그룹이나 Job Object를 함께 대조하고, 원래 Worker와 생성한 자손이 종료됐는지 확인한다.
+3. 원래 요청과 활성 등록이 여전히 같은 Job을 가리키며 관련 Launcher·Worker가 해당 등록을 변경하지 않는지 다시 확인한다. 정리 근거를 확보한 개별 등록 하나의 사본을 안전한 보관 위치에 저장한 뒤 확인한 그 등록만 제거한다. Job 요청, 결과 및 로그는 보관한다. 정리를 확인할 수 없는 등록은 유지하고 추가 실행을 보류한다.
+4. 관련 Worktree의 감시기를 같은 버전으로 맞춘 뒤 원래 실행 Checkout에서 필요한 Job 하나를 접수한다. 반환된 Job ID와 READY를 확인하고 Primary checkout에서 동일 ID를 `status` 또는 `wait`로 확인한다. 구버전 결과는 과거 이력으로 보존한다.
+
+이전 경로 기반 키로 작성한 불변 요청도 원래 Job ID로 조회할 수 있다. 활성 등록과 정리 여부를 먼저 확인한 뒤 새 감시기로 통일한다.
+
+롤백할 때도 먼저 모든 관련 Launcher를 중지하고 공용 `active/`에 남은 Job을 같은 절차로 확인한다. 신규 Worker, 검사 및 알림 자원이 모두 정리된 뒤 기록을 보관하고 관련 Worktree의 버전을 함께 되돌린다. 혼합 버전의 감시기는 서로 다른 예약을 모두 인식할 수 없으므로 버전을 맞춘 뒤 접수를 재개한다.
 
 ## 검증
 
 ```bash
 uv run python -m unittest discover -s scripts/tests -p 'test_codex_w*.py'
+uv run python -m unittest discover -s scripts/tests -p test_smoke_ownership.py
 uv run python scripts/dev.py check
 git diff --check
 ```
+
+Windows Native에서는 같은 감시기 회귀 명령으로 LockFileEx 배타·공유 잠금, Handle 비상속과 종료 후 해제, Hard link와 파일 정체성, Junction 외부 읽기 차단, Job Object 할당 전 보조 명령 차단과 Timeout·Cancel 뒤 자손 정리를 확인한다. 새 Windows 검증을 수행하지 않은 경우 PR에 NOT RUN으로 기록한다.
 
 플랫폼별 Native 검증, 실제 샌드박스 및 CI 근거는 #131의 검증 기록을 확인한다. Mock은 Windows Native LockFileEx, Linux Subreaper 및 macOS 실제 Smoke 검증과 구별한다.
 

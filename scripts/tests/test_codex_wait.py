@@ -442,6 +442,105 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(worker.read_json(directory / "notification.json")["status"], "FAILED")
         self.assertEqual(worker.read_json(directory / "result.json"), result)
 
+    def test_r24_fast_completion_is_receipt_and_completed_cancel_is_noop(self):
+        for actual, exit_code in (("PASSED", 0), ("FAILED", 7)):
+            with self.subTest(actual=actual):
+                prepared = self.request()
+
+                def complete(request, directory):
+                    worker.write_result(directory, request, {
+                        "status": actual, "exit_code": exit_code, "ready": True, "cleanup_verified": True,
+                        "test_status": actual, "final_baseline": request["baseline"],
+                    }, time.monotonic())
+
+                def invoke(*args):
+                    with patch("codex_wait.Path.cwd", return_value=self.root), patch("builtins.print") as output:
+                        code = cli.main(list(args))
+                    return code, json.loads(output.call_args.args[0])
+
+                with patch("codex_wait.validate_request", return_value=prepared), \
+                        patch("codex_wait.spawn_worker", side_effect=complete):
+                    code, receipt = invoke("local")
+                job_id = receipt["job_id"]
+                directory = worker.job_directory(self.root, job_id)
+                frozen = (directory / "result.json").read_bytes()
+                self.assertEqual(code, 0)
+                self.assertNotEqual(receipt["status"], "PASSED")
+                self.assertTrue(receipt["accepted"])
+                self.assertEqual(receipt["original_status"], actual)
+                if actual == "PASSED":
+                    self.assertEqual(receipt["validation"], "NOT_CHECKED")
+                    self.assertEqual(invoke("status", job_id)[1]["status"], "PASSED")
+                    self.assertEqual(invoke("wait", job_id)[0], 0)
+                reused = cli.start({**prepared, "thread": "another-thread"})
+                self.assertEqual(reused["job_id"], job_id)
+                self.assertTrue(reused["duplicate"])
+                self.assertTrue(reused["accepted"])
+                self.assertNotEqual(reused["status"], "PASSED")
+                if actual == "PASSED":
+                    (self.root / "source.py").write_text("changed = True\n")
+                    with self.assertRaises(ValueError):
+                        cli.start(self.request())
+                    self.assertEqual(invoke("wait", job_id)[1]["status"], "STALE")
+                cancelled, result = invoke("cancel", job_id)
+                self.assertEqual(cancelled, int(exit_code != 0))
+                self.assertTrue(result["already_completed"])
+                self.assertFalse(result["cancel_requested"])
+                self.assertNotEqual(result["status"], "PASSED")
+                self.assertFalse((directory / "cancel").exists())
+                self.assertEqual((directory / "result.json").read_bytes(), frozen)
+                worker.store.release_reservation(directory, worker.read_json(directory / "request.json"))
+
+    def test_r24_cancel_does_not_leave_marker_when_result_wins_race(self):
+        directory, request = self.saved_job(self.request())
+        job_id = request["job_id"]
+        touch = Path.touch
+
+        def publish_before_touch(path, **options):
+            worker.write_result(directory, request, {
+                "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+                "test_status": "PASSED", "final_baseline": request["baseline"],
+            }, time.monotonic())
+            touch(path, **options)
+
+        with patch.object(Path, "touch", autospec=True, side_effect=publish_before_touch):
+            response = cli.cancel(self.root, job_id)
+        self.assertTrue(response["already_completed"])
+        self.assertFalse(response["cancel_requested"])
+        self.assertEqual(response["status"], "COMPLETED")
+        self.assertFalse((directory / "cancel").exists())
+        worker.store.release_reservation(directory, request)
+
+    def test_r24_completed_ci_receipt_preserves_result_when_current_target_changes(self):
+        target = {
+            "repo": "fixture/project", "repository_id": 1, "run_id": 2, "attempt": 1,
+            "sha": "a" * 40, "workflow_id": 3, "workflow_path": ".github/workflows/ci.yml",
+            "event": "push", "head_repository": "fixture/project", "head_repository_id": 1,
+            "head_branch": "main", "pr": None, "pr_head_sha": None, "pr_base_ref": None,
+            "pr_head_ref": None, "pr_head_repo": None, "pr_head_repo_id": None,
+        }
+        with patch("codex_watch_ci.pin", return_value=target):
+            prepared = cli.validate_request(self.root, kind="ci", repo=target["repo"],
+                                            run_id=target["run_id"], sha=target["sha"])
+        directory, request = self.saved_job(prepared)
+        worker.write_result(directory, request, {
+            "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+            "run": {**target, "status": "completed", "conclusion": "success"},
+        }, time.monotonic())
+        job_id = request["job_id"]
+        before = (directory / "result.json").read_bytes()
+        with patch("codex_watch_ci.verify", side_effect=worker.ci.TargetChanged("Attempt 변경")) as verify:
+            receipt = cli.start(prepared)
+            self.assertEqual((receipt["status"], receipt["validation"]), ("COMPLETED", "NOT_CHECKED"))
+            self.assertTrue(receipt["accepted"])
+            verify.assert_not_called()
+            self.assertEqual(cli.wait_for_result(self.root, job_id, 3)["status"], "STALE")
+        with patch("codex_watch_ci.verify", side_effect=worker.ci.QueryError("조회 불가")):
+            failed = cli.status(self.root, job_id)
+        self.assertEqual((failed["status"], failed["original_status"], failed["validation"]),
+                         ("ERROR", "PASSED", "UNVERIFIED"))
+        self.assertEqual((directory / "result.json").read_bytes(), before)
+
     def test_t06_recovery_stale_corruption_duplicates_and_ready_timeout(self):
         stale = self.launch("stale")
         value = self.completed(stale["job_id"])
