@@ -15,7 +15,7 @@
 | Auditor / `auditor` | `gpt-6.2-sol` | `high` | `read-only` | 고위험 불변조건·동시성·권한·영속성·실패/복구 감사, 파일·Git 쓰기 금지 |
 | Verifier / `verifier` | `gpt-6-luna` | `high` | `workspace-write` | 필요한 테스트 실행·재현성·CI 근거 검증, 제품 코드·Git 쓰기 금지 |
 
-모델·Effort·역할의 실행 설정 원본은 [config.toml](../.codex/config.toml), [scout.toml](../.codex/agents/scout.toml), [implementer.toml](../.codex/agents/implementer.toml), [reviewer.toml](../.codex/agents/reviewer.toml), [auditor.toml](../.codex/agents/auditor.toml), [verifier.toml](../.codex/agents/verifier.toml)에 있다. 값을 바꾸면 이 표와 [AGENTS.md](../AGENTS.md#8-멀티-에이전트-운영)의 표, 아래 T01의 기대값을 함께 갱신한다. Verifier의 쓰기는 사전 허용된 격리 DB·소유 프로세스·테스트 산출물로 제한한다. 운영 DB·다른 에이전트 자원·제품 코드 수정 승인이 아니다.
+모델·Effort·역할의 실행 설정 원본은 [config.toml](../.codex/config.toml), [scout.toml](../.codex/agents/scout.toml), [implementer.toml](../.codex/agents/implementer.toml), [reviewer.toml](../.codex/agents/reviewer.toml), [auditor.toml](../.codex/agents/auditor.toml), [verifier.toml](../.codex/agents/verifier.toml)에 있다. 값을 바꾸면 이 표와 아래 T01의 기대값을 함께 갱신한다. 공통 역할·쓰기 경계는 [AGENTS.md](../AGENTS.md#8-멀티-에이전트-운영)를 참고한다. Verifier의 쓰기는 사전 허용된 격리 DB·소유 프로세스·테스트 산출물로 제한한다. 운영 DB·다른 에이전트 자원·제품 코드 수정 승인이 아니다.
 
 메인 기본값은 GPT-6.2 Sol Low이다. `[agents] enabled = true`, `max_concurrent_threads_per_session = 3`을 유지한다. 역할은 다섯 개지만 메인을 제외한 동시 실행 상한은 **3개**다. 모든 서브 에이전트의 중첩 위임을 금지한다. 메인의 Sandbox·승인 모드는 새로 강제하지 않는다.
 
