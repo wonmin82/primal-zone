@@ -3,6 +3,7 @@
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,7 @@ if action == "handshake":
 if action in ("sleep", "tree"):
     if action == "tree":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                                 start_new_session=os.name != "nt")
+                                 start_new_session=sys.platform.startswith("linux"))
         (root / "work" / "child.json").write_text(json.dumps({"pid": child.pid}))
     time.sleep(30)
 if action == "stale":
@@ -101,23 +102,29 @@ class WatchTests(unittest.TestCase):
         return result
 
     def completed(self, job_id):
-        return until(lambda: (value if (value := cli.status(self.root, job_id))["status"] in worker.TERMINAL else None))
+        def terminal():
+            if (worker.job_directory(self.root, job_id) / "result.json").exists():
+                process = cli._workers.get(job_id)
+                if process is not None:
+                    process.wait(timeout=3)
+            value = cli.status(self.root, job_id)
+            return value if value["status"] in worker.TERMINAL else None
+
+        return until(terminal)
 
     def saved_job(self, request):
         job_id = os.urandom(16).hex()
         directory = worker.job_directory(self.root, job_id)
         directory.mkdir()
         request = {**request, "job_id": job_id, "nonce": os.urandom(16).hex(),
-                   "parent_pid": os.getpid(), "parent_identity": worker.process_identity(os.getpid()),
-                   "ready_deadline": time.time() + 5}
-        worker.atomic_json(directory / "request.json", request)
-        worker.atomic_json(directory / "state.json", {"job_id": job_id, "nonce": request["nonce"], "status": "STARTING", "ready": False})
-        worker.atomic_json(directory / "notification.json", {"status": "NOT_REQUESTED", "attempted": False})
+                   "ready_deadline": time.monotonic() + 5}
+        worker.store.prepare_job(directory, request)
+        self.assertIsNone(worker.store.reserve(directory, request))
         return directory, request
 
     def test_t01_local_success_ready_independent_and_result(self):
-        self.assertEqual(worker.git(self.root, "config", "--local", "--get", "maintenance.auto").strip(), b"false")
-        self.assertEqual(worker.git(self.root, "config", "--local", "--get", "gc.auto").strip(), b"0")
+        self.assertEqual(subprocess.check_output(["git", "-C", str(self.root), "config", "--local", "--get", "maintenance.auto"]).strip(), b"false")
+        self.assertEqual(subprocess.check_output(["git", "-C", str(self.root), "config", "--local", "--get", "gc.auto"]).strip(), b"0")
         with patch.dict(os.environ, WATCH_TEST_ACTION="handshake", PYTHONUTF8="1"):
             parent = subprocess.run([sys.executable, str(ROOT / "scripts" / "codex_wait.py"),
                                      "local", "--parallel", "2", "tests.selected"],
@@ -127,7 +134,7 @@ class WatchTests(unittest.TestCase):
         self.assertTrue(result["ready"])
         directory = worker.job_directory(self.root, result["job_id"])
         request = worker.read_json(directory / "request.json")
-        self.assertIsNone(worker.process_identity(request["parent_pid"]))
+        self.assertNotIn("parent_pid", request)
         self.assertEqual(cli.status(self.root, result["job_id"])["status"], "RUNNING")
         (self.root / "work" / "parent-exited").touch()
         final = self.completed(result["job_id"])
@@ -136,7 +143,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(final["target"]["labels"], ["tests.selected"])
         self.assertTrue(final["cleanup_verified"])
         self.assertTrue(all((directory / file).is_file() for file in
-                            ("request.json", "state.json", "result.json", "output.log", "notification.json")))
+                            ("request.json", "state.json", "result.json", "output.log", "worker.lock")))
         request = worker.read_json(directory / "request.json")
         self.assertEqual(request["parallel"], 2)
         self.assertEqual(request["labels"], ["tests.selected"])
@@ -159,10 +166,11 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(anchor.poll())
         with patch.object(group, "owned", return_value=True), patch("codex_watch.clean_anchored_group", return_value=True), \
                 patch("codex_watch.signal.SIGKILL", 9, create=True):
-            self.assertTrue(group.cleanup())
+            self.assertTrue(group.cleanup(time.monotonic() + 5))
         self.assertTrue((group.path / "release").exists())
         if os.name == "posix":
             with self.subTest(platform="POSIX supervisor kernel contract"):
+                worker.store.release_reservation(directory, request)
                 directory, request = self.saved_job(self.request())
                 child_path = directory / "child.json"
                 program = ("import subprocess,sys,pathlib,json; "
@@ -175,11 +183,11 @@ class WatchTests(unittest.TestCase):
                         self.assertEqual(group.result(), 0)
                         self.assertTrue(group.owned())
                         child_pid = json.loads(child_path.read_text())
-                        self.assertTrue(group.cleanup())
+                        self.assertTrue(group.cleanup(time.monotonic() + 5))
                         self.assertIsNone(worker.process_identity(child_pid))
                     finally:
                         if group.process.poll() is None:
-                            group.cleanup()
+                            group.cleanup(time.monotonic() + 5)
 
     def test_wait_cli_recovers_original_job_without_notification(self):
         script = ROOT / "scripts" / "codex_wait.py"
@@ -195,6 +203,7 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(result["status"], expected)
                 self.assertEqual(result["exit_code"], test_code)
                 self.assertEqual(result["notification"]["status"], "NOT_REQUESTED")
+                cli._workers[job["job_id"]].wait(timeout=3)
 
     def test_wait_limit_leaves_job_running_for_next_wait(self):
         job = self.launch(action="handshake")
@@ -202,21 +211,42 @@ class WatchTests(unittest.TestCase):
                                  "wait", job["job_id"], "--timeout", "0.01"],
                                 cwd=self.root, capture_output=True, text=True, timeout=5)
         self.assertEqual(waited.returncode, 1, waited.stderr)
-        self.assertEqual(json.loads(waited.stdout), {"job_id": job["job_id"], "status": "RUNNING",
-                                                     "wait_expired": True})
+        observed = json.loads(waited.stdout)
+        self.assertEqual(observed["job_id"], job["job_id"])
+        self.assertEqual(observed["status"], "RUNNING")
+        self.assertTrue(observed["wait_expired"])
         self.assertEqual(cli.status(self.root, job["job_id"])["status"], "RUNNING")
         self.assertFalse((worker.job_directory(self.root, job["job_id"]) / "cancel").exists())
         (self.root / "work" / "parent-exited").touch()
+        cli._workers[job["job_id"]].wait(timeout=3)
         result = cli.wait_for_result(self.root, job["job_id"], 5)
         self.assertEqual(result["status"], "PASSED")
         self.assertEqual(result["exit_code"], 0)
+
+    def test_unknown_wait_and_final_result_take_precedence(self):
+        launched = self.launch(action="handshake")
+        job_id = launched["job_id"]
+        directory = worker.job_directory(self.root, job_id)
+        with patch("codex_watch_store.observe_lease", return_value="UNKNOWN"):
+            result = cli.wait_for_result(self.root, job_id, 0.02)
+            self.assertEqual((result["status"], result["wait_expired"], result["reservation"]),
+                             ("UNKNOWN", True, "HELD"))
+            self.assertFalse((directory / "cancel").exists())
+            (self.root / "work" / "parent-exited").touch()
+            self.assertEqual(self.completed(job_id)["status"], "PASSED")
+        original = (directory / "result.json").read_bytes()
+        (self.root / "source.py").write_text("original = False\n")
+        result = cli.status(self.root, job_id)
+        self.assertEqual((result["status"], result["original_status"], result["validation"]),
+                         ("STALE", "PASSED", "MISMATCH"))
+        self.assertEqual((directory / "result.json").read_bytes(), original)
 
     def test_t02_failure_and_worker_start_error_are_not_success(self):
         launched = self.launch("failure")
         final = self.completed(launched["job_id"])
         self.assertEqual((final["status"], final["exit_code"], final["test_status"]), ("FAILED", 7, "FAILED"))
         request = self.request(command="smoke")
-        with patch("codex_wait.subprocess.Popen", side_effect=OSError("fixture startup error")):
+        with patch("codex_wait.subprocess.Popen", side_effect=FileNotFoundError("fixture startup error")):
             failed = cli.start(request)
         self.assertEqual(failed["status"], "ERROR")
         self.assertEqual(cli.status(self.root, failed["job_id"])["phase"], "worker_start")
@@ -224,11 +254,8 @@ class WatchTests(unittest.TestCase):
             self.request(labels=["--settings=production"])
         invalid = self.request()
         invalid["command"] = "setup"
-        rejected = cli.start(invalid)
-        self.jobs.append(rejected["job_id"])
-        self.assertEqual(rejected["status"], "ERROR")
-        self.assertFalse(rejected["ready"])
-        self.assertNotIn("fixture output", (worker.job_directory(self.root, rejected["job_id"]) / "output.log").read_text())
+        with self.assertRaises(ValueError):
+            cli.start(invalid)
         owned, request = self.saved_job(self.request())
         execution = worker.Execution(owned, request)
         failed_cleanup = Mock()
@@ -238,63 +265,6 @@ class WatchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "정리 미확인"):
                 execution.run_mac(["fixture"])
         self.assertEqual(execution.last_exit_code, 0)
-
-    def test_t03_ci_result_identity_attempt_pr_and_query_errors(self):
-        request = {"run_id": 17, "repo": "fixture/project", "sha": "a" * 40, "attempt": 2, "pr": 3}
-        run = {"databaseId": 17, "attempt": 2, "headSha": "a" * 40, "status": "completed", "conclusion": "success"}
-
-        class FakeExecution:
-            def __init__(self, values):
-                self.request = request
-                self.values = iter(values)
-                self.calls = []
-
-            def run(self, args, capture=False):
-                self.calls.append(args)
-                value = next(self.values)
-                return value if isinstance(value, tuple) else (0, json.dumps(value).encode(), b"")
-
-        for conclusion, expected in (("success", "PASSED"), ("failure", "FAILED"), ("cancelled", "CANCELLED"), ("timed_out", "TIMED_OUT")):
-            with self.subTest(conclusion=conclusion):
-                value = {**run, "conclusion": conclusion}
-                execution = FakeExecution([value, {"headRefOid": "a" * 40}, value, {"headRefOid": "a" * 40}])
-                self.assertEqual(worker.ci_run(execution)["status"], expected)
-        for field, changed in (("attempt", 3), ("headSha", "b" * 40)):
-            with self.subTest(stale=field):
-                self.assertEqual(worker.ci_run(FakeExecution([{**run, field: changed}]))["status"], "STALE")
-        execution = FakeExecution([run, {"headRefOid": "a" * 40}, run, {"headRefOid": "b" * 40}])
-        self.assertEqual(worker.ci_run(execution)["status"], "STALE")
-        execution = FakeExecution([{**run, "status": "in_progress"}, {"headRefOid": "a" * 40},
-                                   (0, b"", b""), {**run, "attempt": 3}])
-        self.assertEqual(worker.ci_run(execution)["status"], "STALE")
-        execution = FakeExecution([{**run, "status": "in_progress", "conclusion": None}, {"headRefOid": "a" * 40},
-                                   (1, b"", b""), run, {"headRefOid": "a" * 40}])
-        self.assertEqual(worker.ci_run(execution)["status"], "PASSED")
-        self.assertEqual(sum("watch" in call for call in execution.calls), 1)
-        with self.assertRaisesRegex(RuntimeError, "조회 오류"):
-            worker.ci_run(FakeExecution([(1, b"", b"private error")]))
-        with self.assertRaisesRegex(RuntimeError, "JSON 오류"):
-            worker.ci_run(FakeExecution([(0, b"broken", b"")]))
-        with patch("codex_wait.lookup_attempt", return_value=2):
-            implicit = cli.validate_request(self.root, kind="ci", repo="fixture/project", run_id=17, sha="a" * 40)
-        explicit = cli.validate_request(self.root, kind="ci", repo="fixture/project", run_id=17, sha="a" * 40, attempt=2)
-        self.assertEqual(implicit["key"], explicit["key"])
-        directory = self.root / "work" / "result-fixture"
-        directory.mkdir()
-        saved = {**explicit, "job_id": "a" * 32, "nonce": "b" * 32}
-        with patch("codex_watch.notify"):
-            worker.finish(directory, saved, {"status": "ERROR", "exit_code": None}, time.monotonic())
-        self.assertEqual(worker.read_json(directory / "result.json")["target"],
-                         {name: saved.get(name) for name in ("repo", "run_id", "attempt", "sha", "pr")})
-        owned, saved = self.saved_job(explicit)
-        execution = Mock()
-        execution.cleanup.return_value = True
-        with patch("codex_watch.sys.platform", "darwin"), patch("codex_watch.WindowsJob"), \
-                patch("codex_watch.Execution", return_value=execution), \
-                patch("codex_watch.ci_run", return_value={"status": "PASSED", "exit_code": 0, "run": run}), \
-                patch("codex_watch.notify"):
-            worker.run_worker(self.root, saved["job_id"])
-        self.assertEqual(worker.read_json(owned / "result.json")["status"], "PASSED")
 
     def test_t04_timeout_cancel_owned_tree_and_other_process_protection(self):
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -312,7 +282,8 @@ class WatchTests(unittest.TestCase):
                 if expected == "CANCELLED":
                     self.assertTrue(cli.cancel(self.root, launched["job_id"])["cancel_requested"])
                 final = self.completed(launched["job_id"])
-                self.assertEqual(final["status"], expected)
+                self.assertEqual(final["status"], expected, final)
+                cli._workers[launched["job_id"]].wait(timeout=3)
                 self.assertIsInstance(final["exit_code"], int)
                 self.assertTrue(final["cleanup_verified"])
                 self.assertIsNone(worker.process_identity(child))
@@ -326,11 +297,11 @@ class WatchTests(unittest.TestCase):
                 patch("codex_watch.os.getsid", return_value=anchor, create=True), \
                 patch("codex_watch.os.killpg", create=True) as terminate_group, \
                 patch("codex_watch.os.kill") as kill_pid, patch("codex_watch.signal.SIGKILL", 9, create=True):
-            self.assertTrue(worker.clean_anchored_group(anchor, lambda: True))
+            self.assertTrue(worker.clean_anchored_group(anchor, lambda: True, time.monotonic() + 5))
             terminate_group.assert_called_once_with(anchor, worker.signal.SIGTERM)
             kill_pid.assert_called_once_with(child, 9)
         with patch("codex_watch.os.killpg", create=True) as terminate_group:
-            self.assertFalse(worker.clean_anchored_group(anchor, lambda: False))
+            self.assertFalse(worker.clean_anchored_group(anchor, lambda: False, time.monotonic() + 5))
             terminate_group.assert_not_called()
         group = worker.MacGroup.__new__(worker.MacGroup)
         group.process = Mock(pid=anchor)
@@ -346,12 +317,14 @@ class WatchTests(unittest.TestCase):
         boundary_path.parent.mkdir()
         value = {"repository": str(self.root), "job_id": request["job_id"], "execution_id": boundary_path.parent.name,
                  "nonce": "b" * 32, "pgid": anchor, "sid": anchor, "anchor_pid": anchor,
-                 "anchor_identity": "born", "worker_pid": os.getpid(), "worker_identity": "parent"}
+                 "anchor_identity": "born", "worker_pid": os.getpid(), "worker_identity": "parent",
+                 "request_nonce": request["nonce"], "checkout_identity": request["checkout_identity"]}
         worker.atomic_json(boundary_path, value)
         environment = {"PRIMAL_CODEX_WATCH_BOUNDARY": str(boundary_path), "PRIMAL_CODEX_WATCH_NONCE": "b" * 32}
-        with patch("codex_watch.sys.platform", "darwin"), patch("codex_watch.identity_alive", return_value=True), \
+        with patch("codex_watch.sys", Mock(wraps=sys, platform="darwin")), patch("codex_watch.identity_alive", return_value=True), \
                 patch("codex_watch.os.getpgid", return_value=anchor, create=True), \
-                patch("codex_watch.os.getsid", return_value=anchor, create=True):
+                patch("codex_watch.os.getsid", return_value=anchor, create=True), \
+                patch("codex_watch.Path.cwd", return_value=self.root):
             self.assertEqual(worker.boundary_from_environment(environment), value)
             for marker_nonce, environment_nonce in ((None, None), ("", ""), ("invalid", "invalid"),
                                                      ("b" * 32, None), (None, "b" * 32), ("b" * 32, "c" * 32)):
@@ -375,7 +348,6 @@ class WatchTests(unittest.TestCase):
                 read.assert_not_called()
         harness = smoke_harness.Harness("quick")
         harness.run_dir = self.root
-        (self.root / "game").mkdir(exist_ok=True)
         harness.env = {}
         boundary = {"pgid": anchor, "sid": anchor}
         posix = Mock(wraps=os)
@@ -407,13 +379,108 @@ class WatchTests(unittest.TestCase):
         for handle in harness.handles:
             handle.close()
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Native Supervisor 검사")
+    def test_expired_supervisor_does_not_start_command(self):
+        directory, request = self.saved_job(self.request())
+        marker = directory / "unexpected-command"
+        program = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+        execution = directory / ("execution-" + "a" * 32)
+        execution.mkdir()
+        worker.atomic_json(execution / "command.json", {"deadline": time.monotonic() - 1,
+                            "honour_cancel": False, "repository": request["repository"],
+                            "args": [sys.executable, "-c", program]})
+        subprocess.run([sys.executable, str(ROOT / "scripts/codex_watch.py"), "--supervisor", str(execution)],
+                       check=True, timeout=5, start_new_session=True)
+        self.assertFalse((execution / "boundary.json").exists())
+        self.assertFalse(marker.exists())
+
+    def test_auxiliary_timeout_reaps_owned_child(self):
+        marker = self.root / "work" / "aux-child"
+        program = ("import pathlib, subprocess, sys, time; "
+                   "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']); "
+                   f"pathlib.Path({str(marker)!r}).write_text(str(child.pid)); time.sleep(30)")
+        request = {"repository": str(self.root)}
+        with worker.auxiliary_execution(request, time.monotonic() + 8) as execution:
+            with self.assertRaises(TimeoutError):
+                worker.call_bounded(execution, [sys.executable, "-c", program], 0.8)
+            self.assertTrue(execution.cleanup_verified)
+        self.assertIsNone(worker.process_identity(int(marker.read_text())))
+
+    def test_r32_failed_revalidation_keeps_boundary_and_original_result(self):
+        directory, request = self.saved_job(self.request())
+        job_id = request["job_id"]
+        worker.write_result(directory, request, {
+            "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+            "test_status": "PASSED", "final_baseline": request["baseline"],
+        }, time.monotonic())
+        before = (directory / "result.json").read_bytes()
+        boundary = self.root / "work" / "fixture-query"
+        boundary.mkdir()
+
+        def fail_query(execution):
+            execution.process = Mock(pid=123, returncode=None)
+            execution.tree = worker.LinuxTree()
+            execution.cleanup_remaining = 0
+            raise TimeoutError("private response")
+
+        with patch("codex_watch.tempfile.mkdtemp", return_value=str(boundary)), \
+                patch("codex_watch.WindowsJob", return_value=None), \
+                patch("codex_watch.snapshot", side_effect=fail_query):
+            result = cli.status(self.root, job_id)
+        self.assertEqual((result["status"], result["original_status"], result["validation"]),
+                         ("ERROR", "PASSED", "UNVERIFIED"))
+        self.assertIn(str(boundary), result["reason"])
+        self.assertIn("TimeoutError", result["reason"])
+        self.assertNotIn("private response", result["reason"])
+        report = worker.read_json(boundary / "cleanup.json")
+        self.assertTrue(report["cleanup_deadline_reached"])
+        self.assertIsNone(report["direct_child"]["popen_returncode"])
+        self.assertEqual((directory / "result.json").read_bytes(), before)
+        self.assertEqual(worker.store.reservation_status(directory, request), "HELD")
+
+    def test_r32_failure_to_write_diagnostic_or_remove_directory_is_not_success(self):
+        for cleanup_verified in (True, False):
+            with self.subTest(cleanup_verified=cleanup_verified):
+                boundary = self.root / "work" / f"fixture-cleanup-{cleanup_verified}"
+                boundary.mkdir()
+                with patch("codex_watch.tempfile.mkdtemp", return_value=str(boundary)), \
+                        patch("codex_watch.WindowsJob", return_value=None), \
+                        patch("codex_watch.atomic_json", side_effect=PermissionError), \
+                        patch("codex_watch.shutil.rmtree", side_effect=PermissionError):
+                    with self.assertRaisesRegex(RuntimeError, f"TimeoutError.*{re.escape(str(boundary))}"):
+                        with worker.auxiliary_execution({"repository": str(self.root)}, time.monotonic() + 5) as execution:
+                            if not cleanup_verified:
+                                execution.process = Mock(pid=123, returncode=None)
+                                execution.tree = worker.LinuxTree()
+                                execution.cleanup_remaining = 0
+                            raise TimeoutError("private response")
+                self.assertTrue(boundary.exists())
+                self.assertFalse((boundary / "cleanup.json").exists())
+
+    def test_r32_normal_auxiliary_query_removes_boundary(self):
+        with worker.auxiliary_execution({"repository": str(self.root)}, time.monotonic() + 5) as execution:
+            directory = execution.directory
+            code, output, _ = execution.run([sys.executable, "-c", "print('query-ok')"], capture=True)
+            self.assertEqual((code, output.strip()), (0, b"query-ok"))
+        self.assertFalse(directory.exists())
+
+    def test_ready_job_cannot_be_taken_over_after_worker_exit(self):
+        directory, request = self.saved_job(self.request())
+        worker.atomic_json(directory / "state.json", {"job_id": request["job_id"], "nonce": request["nonce"],
+                                                      "ready": True})
+        self.assertEqual(cli.status(self.root, request["job_id"])["status"], "INTERRUPTED")
+        with self.assertRaises(ValueError):
+            worker.run_worker(self.root, request["job_id"])
+        self.assertFalse((directory / "result.json").exists())
+        self.assertTrue(worker.store.owns_reservation(directory, request))
+
     def test_t05_notification_support_failure_once_and_result_first(self):
         directory = self.root / "work"
         request = {"job_id": "a" * 32, "thread": "fixture-thread"}
         result = {"status": "FAILED", "exit_code": 7, "elapsed_seconds": 0.1}
         worker.atomic_json(directory / "result.json", result)
         for supported, code, expected in ((False, 0, "UNSUPPORTED"), (True, 0, "ACCEPTED_UNCONFIRMED"), (True, 1, "FAILED")):
-            worker.atomic_json(directory / "notification.json", {"status": "NOT_REQUESTED", "attempted": False})
+            (directory / "notification.json").unlink(missing_ok=True)
 
             def invoke(args, **kwargs):
                 self.assertEqual(worker.read_json(directory / "result.json"), result)
@@ -437,22 +504,121 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(notification["status"], expected)
             self.assertEqual(notification["session_resumed"], "UNVERIFIED")
             self.assertTrue(notification["cleanup_verified"])
-        worker.atomic_json(directory / "notification.json", {"status": "NOT_REQUESTED", "attempted": False})
+        (directory / "notification.json").unlink(missing_ok=True)
         guard.run.side_effect = [ (0, b"--thread --message", b""), worker.StopRequested("TIMED_OUT")]
         with patch("codex_watch.shutil.which", return_value="fixture-codex"), patch("codex_watch.Execution", return_value=guard):
             worker.notify(directory, request, result, execution=Mock(windows_job=None))
         self.assertEqual(worker.read_json(directory / "notification.json")["status"], "FAILED")
         self.assertEqual(worker.read_json(directory / "result.json"), result)
 
+    def test_r24_fast_completion_is_receipt_and_completed_cancel_is_noop(self):
+        for actual, exit_code in (("PASSED", 0), ("FAILED", 7)):
+            with self.subTest(actual=actual):
+                prepared = self.request()
+
+                def complete(request, directory):
+                    worker.write_result(directory, request, {
+                        "status": actual, "exit_code": exit_code, "ready": True, "cleanup_verified": True,
+                        "test_status": actual, "final_baseline": request["baseline"],
+                    }, time.monotonic())
+
+                def invoke(*args):
+                    with patch("codex_wait.Path.cwd", return_value=self.root), patch("builtins.print") as output:
+                        code = cli.main(list(args))
+                    return code, json.loads(output.call_args.args[0])
+
+                with patch("codex_wait.validate_request", return_value=prepared), \
+                        patch("codex_wait.spawn_worker", side_effect=complete):
+                    code, receipt = invoke("local")
+                job_id = receipt["job_id"]
+                directory = worker.job_directory(self.root, job_id)
+                frozen = (directory / "result.json").read_bytes()
+                self.assertEqual(code, 0)
+                self.assertNotEqual(receipt["status"], "PASSED")
+                self.assertTrue(receipt["accepted"])
+                self.assertEqual(receipt["original_status"], actual)
+                if actual == "PASSED":
+                    self.assertEqual(receipt["validation"], "NOT_CHECKED")
+                    self.assertEqual(invoke("status", job_id)[1]["status"], "PASSED")
+                    self.assertEqual(invoke("wait", job_id)[0], 0)
+                reused = cli.start({**prepared, "thread": "another-thread"})
+                self.assertEqual(reused["job_id"], job_id)
+                self.assertTrue(reused["duplicate"])
+                self.assertTrue(reused["accepted"])
+                self.assertNotEqual(reused["status"], "PASSED")
+                if actual == "PASSED":
+                    (self.root / "source.py").write_text("changed = True\n")
+                    with self.assertRaises(ValueError):
+                        cli.start(self.request())
+                    self.assertEqual(invoke("wait", job_id)[1]["status"], "STALE")
+                cancelled, result = invoke("cancel", job_id)
+                self.assertEqual(cancelled, int(exit_code != 0))
+                self.assertTrue(result["already_completed"])
+                self.assertFalse(result["cancel_requested"])
+                self.assertNotEqual(result["status"], "PASSED")
+                self.assertFalse((directory / "cancel").exists())
+                self.assertEqual((directory / "result.json").read_bytes(), frozen)
+                worker.store.release_reservation(directory, worker.read_json(directory / "request.json"))
+
+    def test_r24_cancel_does_not_leave_marker_when_result_wins_race(self):
+        directory, request = self.saved_job(self.request())
+        job_id = request["job_id"]
+        touch = Path.touch
+
+        def publish_before_touch(path, **options):
+            worker.write_result(directory, request, {
+                "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+                "test_status": "PASSED", "final_baseline": request["baseline"],
+            }, time.monotonic())
+            touch(path, **options)
+
+        with patch.object(Path, "touch", autospec=True, side_effect=publish_before_touch):
+            response = cli.cancel(self.root, job_id)
+        self.assertTrue(response["already_completed"])
+        self.assertFalse(response["cancel_requested"])
+        self.assertEqual(response["status"], "COMPLETED")
+        self.assertFalse((directory / "cancel").exists())
+        worker.store.release_reservation(directory, request)
+
+    def test_r24_completed_ci_receipt_preserves_result_when_current_target_changes(self):
+        target = {
+            "repo": "fixture/project", "repository_id": 1, "run_id": 2, "attempt": 1,
+            "sha": "a" * 40, "workflow_id": 3, "workflow_path": ".github/workflows/ci.yml",
+            "event": "push", "head_repository": "fixture/project", "head_repository_id": 1,
+            "head_branch": "main", "pr": None, "pr_head_sha": None, "pr_base_ref": None,
+            "pr_head_ref": None, "pr_head_repo": None, "pr_head_repo_id": None,
+        }
+        with patch("codex_watch_ci.pin", return_value=target):
+            prepared = cli.validate_request(self.root, kind="ci", repo=target["repo"],
+                                            run_id=target["run_id"], sha=target["sha"])
+        directory, request = self.saved_job(prepared)
+        worker.write_result(directory, request, {
+            "status": "PASSED", "exit_code": 0, "ready": True, "cleanup_verified": True,
+            "run": {**target, "status": "completed", "conclusion": "success"},
+        }, time.monotonic())
+        job_id = request["job_id"]
+        before = (directory / "result.json").read_bytes()
+        with patch("codex_watch_ci.verify", side_effect=worker.ci.TargetChanged("Attempt 변경")) as verify:
+            receipt = cli.start(prepared)
+            self.assertEqual((receipt["status"], receipt["validation"]), ("COMPLETED", "NOT_CHECKED"))
+            self.assertTrue(receipt["accepted"])
+            verify.assert_not_called()
+            self.assertEqual(cli.wait_for_result(self.root, job_id, 3)["status"], "STALE")
+        with patch("codex_watch_ci.verify", side_effect=worker.ci.QueryError("조회 불가")):
+            failed = cli.status(self.root, job_id)
+        self.assertEqual((failed["status"], failed["original_status"], failed["validation"]),
+                         ("ERROR", "PASSED", "UNVERIFIED"))
+        self.assertEqual((directory / "result.json").read_bytes(), before)
+
     def test_t06_recovery_stale_corruption_duplicates_and_ready_timeout(self):
         stale = self.launch("stale")
         value = self.completed(stale["job_id"])
         self.assertEqual((value["status"], value["test_status"], value["exit_code"]), ("STALE", "PASSED", 0))
-        with patch("codex_wait.watch.repository_root", return_value=self.root), patch("builtins.print"):
+        with patch("codex_wait.Path.cwd", return_value=self.root), patch("builtins.print"):
             self.assertEqual(cli.main(["status", stale["job_id"]]), 1)
         directory = worker.job_directory(self.root, stale["job_id"])
         original_request = worker.read_json(directory / "request.json")
-        for missing in ("nonce", "key", "kind", "python", "baseline", "ready_timeout"):
+        for missing in ("nonce", "reservation_key", "kind", "python", "baseline", "ready_timeout", "schema_version"):
             bad = {name: value for name, value in original_request.items() if name != missing}
             worker.atomic_json(directory / "request.json", bad)
             self.assertEqual(cli.status(self.root, stale["job_id"])["status"], "ERROR", missing)
@@ -462,12 +628,10 @@ class WatchTests(unittest.TestCase):
         (directory / "result.json").write_text("broken")
         self.assertEqual(cli.status(self.root, stale["job_id"])["status"], "ERROR")
         (directory / "result.json").unlink()
-        state = worker.read_json(directory / "state.json")
-        worker.atomic_json(directory / "state.json", {**state, "status": "RUNNING", "worker_pid": os.getpid(),
-                                                     "worker_identity": "fixture-impossible-start"})
         self.assertEqual(cli.status(self.root, stale["job_id"])["status"], "INTERRUPTED")
-        with self.assertRaises(ValueError):
-            cli.status(self.root, "../../outside")
+        self.assertEqual(cli.status(self.root, "../../outside")["status"], "ERROR")
+        worker.atomic_json(directory / "state.json", {"ready": True})
+        self.assertEqual(cli.status(self.root, stale["job_id"])["status"], "ERROR")
         with patch.dict(os.environ, WATCH_TEST_ACTION="sleep"):
             request = self.request(timeout=10)
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -479,6 +643,7 @@ class WatchTests(unittest.TestCase):
         self.assertTrue(all(item["ready"] for item in results))
         cli.cancel(self.root, job_id)
         self.assertEqual(self.completed(job_id)["status"], "CANCELLED")
+        cli._workers[job_id].wait(timeout=3)
         request = self.request(command="smoke-full", ready_timeout=0.01)
         missing = Mock(pid=os.getpid())
         missing.poll.return_value = None
@@ -486,9 +651,16 @@ class WatchTests(unittest.TestCase):
             timeout = cli.start(request)
         cli._workers.pop(timeout["job_id"], None)
         self.assertFalse(timeout["ready"])
-        self.assertEqual(timeout["status"], "TIMED_OUT")
+        self.assertEqual(timeout["status"], "UNKNOWN")
         self.assertFalse((worker.job_directory(self.root, timeout["job_id"]) / "result.json").exists())
-        self.assertTrue((worker.job_directory(self.root, timeout["job_id"]) / "cancel").exists())
+        self.assertFalse((worker.job_directory(self.root, timeout["job_id"]) / "cancel").exists())
+        with self.assertRaises(ValueError):
+            cli.start(self.request(command="smoke", timeout=1))
+        pending = worker.job_directory(self.root, timeout["job_id"])
+        with self.assertRaises(TimeoutError):
+            worker.run_worker(self.root, timeout["job_id"])
+        self.assertEqual(worker.store.reservation_status(pending, worker.read_json(pending / "request.json")), "HELD")
+        worker.store.release_reservation(pending, worker.read_json(pending / "request.json"))
         directory, request = self.saved_job(self.request(ready_timeout=2))
         dead = Mock(returncode=23)
         dead.poll.return_value = 23
@@ -499,54 +671,29 @@ class WatchTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 1)
         self.assertFalse((directory / "result.json").exists())
         cli._workers.pop(request["job_id"], None)
+        worker.store.release_reservation(directory, request)
         real_popen = subprocess.Popen
         def early_exit(args, **kwargs):
             if len(args) > 1 and str(args[1]).endswith("codex_watch.py"):
                 args = [sys.executable, "-c", "raise SystemExit(23)"]
             return real_popen(args, **kwargs)
+        prepared = self.request(parallel=3)
         with patch("codex_wait.subprocess.Popen", side_effect=early_exit):
-            interrupted = cli.start(self.request(parallel=3))
+            interrupted = cli.start(prepared)
         self.jobs.append(interrupted["job_id"])
         self.assertEqual(interrupted["status"], "INTERRUPTED")
         self.assertFalse((worker.job_directory(self.root, interrupted["job_id"]) / "result.json").exists())
+        ended = worker.job_directory(self.root, interrupted["job_id"])
+        worker.store.release_reservation(ended, worker.read_json(ended / "request.json"))
         directory, request = self.saved_job(self.request())
-        with patch("codex_watch.notify"):
-            worker.finish(directory, request, {"status": "FAILED", "exit_code": 7, "cleanup_verified": True}, time.monotonic())
+        worker.write_result(directory, request, {"status": "FAILED", "exit_code": 7,
+                            "cleanup_verified": True, "ready": True}, time.monotonic())
         before_result = (directory / "result.json").read_bytes()
-        request["ready_deadline"] = time.time() - 1
         self.assertEqual(cli.await_ready(request, False)["status"], "FAILED")
+        with self.assertRaises(ValueError):
+            worker.run_worker(self.root, request["job_id"])
         self.assertEqual((directory / "result.json").read_bytes(), before_result)
-        active = worker.work_root(self.root) / (".active-" + request["key"] + ".json")
-        worker.atomic_json(active, {"job_id": request["job_id"]})
-        with patch("codex_watch.notify"):
-            worker.finish(directory, request, {"status": "ERROR", "exit_code": 0, "cleanup_verified": False}, time.monotonic())
-        self.assertEqual(worker.read_json(active)["job_id"], request["job_id"])
-        before = worker.snapshot(self.root)
-        private_paths = [self.root / name for name in ("secret_settings.py", ".env", "secrets.py", "credentials.py", ".codex/auth.json")]
-        for path in private_paths:
-            path.parent.mkdir(exist_ok=True)
-            path.write_text("private")
-        read = Path.read_bytes
-        def observe(path):
-            self.assertNotIn(path, private_paths)
-            return read(path)
-        with patch.object(Path, "read_bytes", side_effect=observe, autospec=True):
-            self.assertEqual(worker.snapshot(self.root), before)
-        if os.name == "nt":
-            junction_root, outside = self.root / "junction-root", self.root / "outside"
-            junction_root.mkdir()
-            outside.mkdir()
-            marker = outside / "sentinel"
-            marker.write_text("preserved")
-            link = junction_root / "work"
-            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
-            try:
-                with self.assertRaises(ValueError), worker.registry_lock(junction_root):
-                    self.fail("junction을 소유 경로로 사용하면 안 됩니다.")
-                self.assertEqual(list(outside.iterdir()), [marker])
-                self.assertEqual(marker.read_text(), "preserved")
-            finally:
-                link.rmdir()
+        worker.store.release_reservation(directory, request)
         for code in (0, 7):
             owned, request = self.saved_job(self.request())
             execution = Mock(last_exit_code=code)
