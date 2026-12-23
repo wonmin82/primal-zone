@@ -34,6 +34,19 @@ class LinuxGuardianTests(unittest.TestCase):
             start.assert_not_called()
             self.assertFalse(control.with_suffix(".ready").exists())
 
+    def test_denied_pidfd_signal_prevents_launch_and_closes_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(signal, "signal"), \
+                patch.object(os, "pidfd_open", return_value=42) as opened, \
+                patch.object(signal, "pidfd_send_signal", side_effect=PermissionError) as probe, \
+                patch.object(os, "close") as close, patch.object(subprocess, "Popen") as start:
+            control = Path(tmp) / "exit.json"
+            self.assertEqual(browser_processes.guardian(control, "fixture", ["unused"]), 1)
+            opened.assert_called_once_with(os.getpid())
+            probe.assert_called_once_with(42, 0)
+            close.assert_called_once_with(42)
+            start.assert_not_called()
+            self.assertFalse(control.with_suffix(".ready").exists())
+
     def test_empty_scan_does_not_prove_cleanup(self):
         node = Mock(returncode=0)
         with patch.object(browser_processes, "direct_children", return_value=set()), \

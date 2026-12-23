@@ -311,6 +311,12 @@ def guardian(control, name, command):
         else:
             signal.signal(signal.SIGTERM, lambda *_: None)
             verify_namespace()
+            # 정리 수단이 차단된 환경에서는 Node를 시작하지 않는다.
+            descriptor = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(descriptor, 0)
+            finally:
+                os.close(descriptor)
             subreaper()
             if direct_children(os.getpid(), monotonic() + 5) or not no_children():
                 raise RuntimeError("브라우저 실행 전 기존 자식 프로세스가 있습니다.")
