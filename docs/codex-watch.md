@@ -83,6 +83,8 @@ Worker는 검사 자원 정리 후 결과를 확정한다. 이후 최초 요청�
 
 실제 사용 가능 여부가 지원 기준이다. 배포판 Backport로 필요한 기능이 제공될 수 있으며, 최신 커널에서도 컨테이너의 Seccomp·권한·procfs 정책으로 호출이나 조회가 실패할 수 있다. `/proc/self`와 `NSpid`는 실행 프로세스의 PID namespace를 반영해야 한다. 보조 조회는 단일 네이티브 태스크에서 실행하며, 감시기가 자신과 소유 자손의 `/proc` 식별·자식 목록을 읽고 필요한 자손에 신호를 보내고 회수할 수 있어야 한다. [Linux PID namespace](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html), [Linux NSpid](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
 
+감시기와 브라우저 보호 프로세스는 먼저 각 스레드의 `/proc/<pid>/task/<tid>/children`을 조회한다. 살아 있는 스레드와 현재 스레드에 모두 이 파일이 없는 Linux에서는 `/proc/<pid>/status`의 `PPid`로 직접 자식 후보를 찾는다. 이 경로에서는 프로세스 목록과 부모 정보가 보여야 한다. 후보가 사라진 경우 pidfd로 종료 여부를 확인한다. 신호 전송은 기존 소유권 검사와 pidfd를 거친다. 브라우저 보호 프로세스는 Node 종료 후 커널이 `waitid`에서 자식이 없음을 확인해야 정리 증거를 남긴다.
+
 필요한 시작 조건을 확인할 수 없으면 검사 명령을 시작하기 전에 오류가 발생한다. 실행 후 조회할 수 없는 자손은 종료된 것으로 처리하지 않으며, 정리 미확인은 비성공으로 보고한다. 해당 API와 접근을 제공하는 환경에서 실행하거나 기존 Job ID로 현재 성공을 재검증한다. 숫자 PID 기반 종료 경로와 자동 권한 상승은 제공하지 않는다.
 
 PR #132의 앞선 `64ae223` 검증은 GitHub-hosted Ubuntu 26.04.1 러너의 `ubuntu-26.04` 이미지 `20261129.15.1`에서 CPython 3.13.18로 실제 입양·회수 및 Subreaper 복원 테스트를 통과했다. 이 결과의 범위는 해당 러너와 구성이다. [Ubuntu contracts Run 48041062019, Attempt 1](https://github.com/wonmin82/primal-zone/actions/runs/48041062019/job/147390190802)
