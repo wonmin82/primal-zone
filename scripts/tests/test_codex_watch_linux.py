@@ -236,3 +236,53 @@ assert watch.subreaper_setting() is True
 assert watch.linux_process(int((directory / "grandchild.pid").read_text())) is None
 """
             subprocess.run([sys.executable, "-c", fixture], check=True, timeout=12)
+
+
+class ChildEnumerationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.proc = Path(tmp.name)
+        self.thread = self.proc / "thread-self"
+        self.thread.mkdir()
+        self.task = self.proc / "11/task/11"
+        self.task.mkdir(parents=True)
+        self.enterContext(patch("linux_children.Path", side_effect=self.redirect))
+
+    def redirect(self, path):
+        return self.proc / Path(path).relative_to("/proc")
+
+    def children(self):
+        return watch.LinuxTree.direct_children(11, time.monotonic() + 2)
+
+    def test_native_children_from_all_threads_take_precedence(self):
+        (self.task / "children").write_bytes(b"21 ")
+        (self.task.parent / "12").mkdir()
+        (self.task.parent / "12/children").write_bytes(b"31 41 ")
+        self.assertEqual(self.children(), {21, 31, 41})
+
+    def test_partial_native_visibility_is_not_a_missing_interface(self):
+        (self.thread / "children").touch()
+        with self.assertRaises(FileNotFoundError):
+            self.children()
+
+    def test_scan_distinguishes_direct_children_from_other_processes(self):
+        for pid, parent in [(11, 1), (21, 11), (31, 21), (41, 111)]:
+            folder = self.proc / str(pid)
+            folder.mkdir(exist_ok=True)
+            (folder / "status").write_bytes(f"Name:\tworker\nPPid:\t{parent}\n".encode())
+        self.assertEqual(self.children(), {21})
+        with self.assertRaises(TimeoutError):
+            watch.LinuxTree.direct_children(11, time.monotonic() - 1)
+
+    def test_unreadable_live_process_is_not_an_empty_result(self):
+        with patch.object(os, "pidfd_open", create=True, side_effect=ProcessLookupError):
+            self.assertEqual(self.children(), set())
+        with patch.object(os, "pidfd_open", create=True, return_value=42), \
+                patch.object(os, "close") as close, self.assertRaises(PermissionError):
+            self.children()
+        close.assert_called_once_with(42)
+        for data in (b"", b"PPid: -1", b"PPid: 11\nPPid: 12"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                (self.proc / "11/status").write_bytes(data)
+                self.children()

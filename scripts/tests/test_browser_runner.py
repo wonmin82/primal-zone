@@ -24,6 +24,38 @@ import browser_probe  # noqa: E402
 import browser_processes  # noqa: E402
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux 프로세스 회수")
+class LinuxGuardianTests(unittest.TestCase):
+    def test_unproven_namespace_prevents_launch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(signal, "signal"), \
+                patch.object(os, "readlink", return_value="0"), patch.object(subprocess, "Popen") as start:
+            control = Path(tmp) / "exit.json"
+            self.assertEqual(browser_processes.guardian(control, "fixture", ["unused"]), 1)
+            start.assert_not_called()
+            self.assertFalse(control.with_suffix(".ready").exists())
+
+    def test_denied_pidfd_signal_prevents_launch_and_closes_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(signal, "signal"), \
+                patch.object(os, "pidfd_open", return_value=42) as opened, \
+                patch.object(signal, "pidfd_send_signal", side_effect=PermissionError) as probe, \
+                patch.object(os, "close") as close, patch.object(subprocess, "Popen") as start:
+            control = Path(tmp) / "exit.json"
+            self.assertEqual(browser_processes.guardian(control, "fixture", ["unused"]), 1)
+            opened.assert_called_once_with(os.getpid())
+            probe.assert_called_once_with(42, 0)
+            close.assert_called_once_with(42)
+            start.assert_not_called()
+            self.assertFalse(control.with_suffix(".ready").exists())
+
+    def test_empty_scan_does_not_prove_cleanup(self):
+        node = Mock(returncode=0)
+        with patch.object(browser_processes, "direct_children", return_value=set()), \
+                patch.object(os, "waitid", side_effect=[None, Mock(si_pid=42), ChildProcessError]) as wait:
+            self.assertEqual(browser_processes.reap_children(node, 1), 0)
+            self.assertEqual(wait.call_count, 3)
+            wait.assert_called_with(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
 class BrowserIsolationTests(unittest.TestCase):
     def test_export_keeps_only_masked_viewport_with_playwright_attachment_digest(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -19,6 +19,7 @@ from pathlib import Path
 import codex_watch_ci as ci
 import codex_watch_store as store
 from codex_watch_fingerprint import snapshot as source_snapshot
+from linux_children import direct_children, verify_namespace
 
 read_json = store.read_json
 job_directory = store.job_directory
@@ -289,32 +290,14 @@ class LinuxTree:
         self.known = {}
         self.excluded = {}
 
-    @staticmethod
-    def direct_children(pid, deadline):
-        children = set()
-        for task in Path(f"/proc/{pid}/task").iterdir():
-            process_probe_timeout(deadline)
-            try:
-                children.update(int(child) for child in (task / "children").read_bytes().split())
-            except FileNotFoundError:
-                # 종료된 스레드만 건너뛴다. 살아 있는 스레드의 조회 실패는 미확인이다.
-                try:
-                    task.stat()
-                except FileNotFoundError:
-                    continue
-                raise
-        return children
+    direct_children = staticmethod(direct_children)
 
     def prepare(self, deadline):
         # 실행마다 직접 자식을 새로 구분한다. 이전 명령의 자손 정리 실패 후에는
         # Execution이 새 명령을 시작하지 않는다.
         if not (hasattr(os, "pidfd_open") and hasattr(os, "P_PIDFD") and hasattr(signal, "pidfd_send_signal")):
             raise OSError("Linux 프로세스 정리에 pidfd가 필요합니다.")
-        pid = str(os.getpid())
-        if (os.readlink("/proc/self") != pid
-                or next((line.split()[1:] for line in Path("/proc/self/status").read_bytes().splitlines()
-                         if line.startswith(b"NSpid:")), []) != [pid.encode("ascii")]):
-            raise RuntimeError("/proc PID 네임스페이스가 실행 프로세스와 일치하지 않습니다.")
+        verify_namespace()
         descriptor = os.pidfd_open(os.getpid())
         os.close(descriptor)
         for pid in self.direct_children(os.getpid(), deadline):

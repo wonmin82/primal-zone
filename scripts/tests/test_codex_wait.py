@@ -33,7 +33,9 @@ if action in ("sleep", "tree"):
     if action == "tree":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                                  start_new_session=sys.platform.startswith("linux"))
-        (root / "work" / "child.json").write_text(json.dumps({"pid": child.pid}))
+        marker = root / "work" / "child.tmp"
+        marker.write_text(json.dumps({"pid": child.pid}))
+        marker.replace(root / "work" / "child.json")
     time.sleep(30)
 if action == "stale":
     (root / "source.py").write_text("changed = True\\n")
@@ -102,11 +104,13 @@ class WatchTests(unittest.TestCase):
         return result
 
     def completed(self, job_id):
+        # 결과가 파일 확인과 status 사이에 기록돼도 직접 시작한 Worker를 먼저 회수한다.
+        # 이전 Worker가 좀비로 남으면 다음 조회의 waitid가 자식 부재를 입증할 수 없다.
+        process = cli._workers.get(job_id)
+        if process is not None:
+            process.wait(timeout=3)
+
         def terminal():
-            if (worker.job_directory(self.root, job_id) / "result.json").exists():
-                process = cli._workers.get(job_id)
-                if process is not None:
-                    process.wait(timeout=3)
             value = cli.status(self.root, job_id)
             return value if value["status"] in worker.TERMINAL else None
 

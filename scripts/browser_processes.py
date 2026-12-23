@@ -11,6 +11,8 @@ import uuid
 from pathlib import Path
 from time import monotonic, sleep
 
+from linux_children import direct_children, verify_namespace
+
 
 class WindowsJob:
     """핸들을 유지하는 Job에만 종료를 요청한다. PID 트리를 재탐색하지 않는다."""
@@ -105,6 +107,15 @@ def subreaper():
         raise OSError(ctypes.get_errno(), 'Linux 소유 자식 입양 설정 실패')
 
 
+def no_children():
+    # WNOWAIT으로 Node의 종료 코드를 소비하지 않는다.
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return True
+    return False
+
+
 def reap_children(node, timeout):
     """입양된 실제 자식에 열린 pidfd만 사용. 다른 그룹/PID 재사용과 무관하다."""
     handles = {}
@@ -114,9 +125,7 @@ def reap_children(node, timeout):
     try:
         while True:
             node.poll()  # 원본 Node 종료 코드는 Popen이 관리한다.
-            children = Path(f'/proc/{os.getpid()}/task/{os.getpid()}/children').read_text().split()
-            for value in children:
-                pid = int(value)
+            for pid in direct_children(os.getpid(), final):
                 if pid in handles:
                     continue
                 fd = None
@@ -143,7 +152,7 @@ def reap_children(node, timeout):
                         except ChildProcessError:
                             pass
             node.poll()
-            if not handles and not Path(f'/proc/{os.getpid()}/task/{os.getpid()}/children').read_text().strip():
+            if not handles and node.returncode is not None and no_children():
                 return forced
             if monotonic() >= deadline:
                 for fd in handles.values():
@@ -301,7 +310,16 @@ def guardian(control, name, command):
             job = None
         else:
             signal.signal(signal.SIGTERM, lambda *_: None)
+            verify_namespace()
+            # 정리 수단이 차단된 환경에서는 Node를 시작하지 않는다.
+            descriptor = os.pidfd_open(os.getpid())
+            try:
+                signal.pidfd_send_signal(descriptor, 0)
+            finally:
+                os.close(descriptor)
             subreaper()
+            if direct_children(os.getpid(), monotonic() + 5) or not no_children():
+                raise RuntimeError("브라우저 실행 전 기존 자식 프로세스가 있습니다.")
         # 자식 실행 전에 소유권/신호 handler가 확정됐다는 rendezvous.
         control.with_suffix('.ready').touch()
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
