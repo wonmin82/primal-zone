@@ -84,4 +84,62 @@ function preservedExits(before, after) {
   try { assert.deepEqual(after.exits, before.exits); assert.deepEqual(after.rooms, before.rooms); }
   catch { throw new Error('exit-pk-location-destination-type-or-reference-changed'); }
 }
-module.exports = { extensionWindow, preDeadline, monitorBeforeDeadline, TIMING_OBSERVATION, exitIntegrity, preservedExits };
+
+// 브라우저에서 실행하므로 외부 바인딩 없이 새 완료 행만 숫자와 스타일로 투영한다.
+function treatmentReceipts(entries, previous) {
+  return entries.filter(row => !previous.has(row) && row.textContent.includes('칩을 지불했습니다')).map(row => {
+    const tokens = row.querySelectorAll('.semantic-hp_recovered');
+    const match = /^체력이 ([1-9]\d*) 회복됐다\. 비용 ([1-9]\d*)칩을 지불했습니다\. 정신력은 회복하지 않습니다\.$/.exec(row.textContent.trim());
+    if (!match || tokens.length !== 1 || tokens[0].textContent !== match[1]) throw new Error('medical-receipt-format');
+    const style = row.ownerDocument.defaultView.getComputedStyle(tokens[0]);
+    return { hp: Number(match[1]), cost: Number(match[2]), color: style.color, weight: style.fontSynthesisWeight };
+  });
+}
+
+function checkTreatment(before, after, maxHp, receipts, available = maxHp - before.hp) {
+  requireCondition(receipts.length === 1, 'medical-receipt-count');
+  const { hp, cost, color, weight } = receipts[0];
+  requireCondition([hp, cost, before.hp, after.hp, maxHp, available, before.credits, after.credits].every(Number.isSafeInteger),
+    'medical-numbers');
+  // 두 조회 사이 자연 회복은 허용하되 유료량에 합산하지 않는다.
+  requireCondition(hp >= 1 && hp <= Math.min(20, available) && after.hp - before.hp >= hp && after.hp === maxHp, 'medical-recovery');
+  for (const state of [before.recovery, after.recovery]) {
+    const ready = state?.ready?.hp;
+    requireCondition(Number.isSafeInteger(state?.boundary) && state.boundary >= 0 && state.boundary % 10 === 0 &&
+      Number.isFinite(ready) && ready >= 0 && ready <= Number.MAX_SAFE_INTEGER, 'medical-recovery-state');
+  }
+  requireCondition(after.recovery.boundary >= before.recovery.boundary, 'medical-boundary-regression');
+  if (after.recovery.boundary === before.recovery.boundary) {
+    // 같은 경계에서는 새 기여가 credit에만 쌓인다. commit은 기존 ready의 정수분만 지급한다.
+    const payable = Math.floor(before.recovery.ready.hp + 1e-9);
+    requireCondition(after.hp - before.hp - hp <= payable, 'medical-unexplained-hp');
+  }
+  const expected = Math.max(1, Math.ceil((2 * hp + 1) / 10));
+  requireCondition(cost === expected && before.credits - after.credits === expected, 'medical-charge');
+  requireCondition(color === 'rgb(145, 219, 165)' && weight === 'auto', 'medical-receipt-style');
+}
+
+function checkDoorOpen(door, started, completed, observed) {
+  requireCondition(door.state === 'OPEN' && completed <= observed && door.auto_close_at > observed, 'door-not-open');
+  extensionWindow(door.auto_close_at, started, completed);
+}
+
+function checkDoorClose(before, after, response, started, completed, preparing = false) {
+  const deadline = before.auto_close_at;
+  const open = before.state === 'OPEN' && Number.isFinite(deadline) && deadline > 0;
+  const closed = before.state === 'CLOSED' && deadline === null;
+  requireCondition([started, completed].every(Number.isFinite) && completed >= started && (open || closed),
+    'door-close-precondition');
+  const cleared = after.state === 'CLOSED' && after.auto_close_at === null;
+  if (preparing && response === 'already') {
+    // 조회와 응답 사이에 마감을 넘길 수 있다. 만료된 OPEN은 sweep 전에도 실효 CLOSED다.
+    requireCondition(closed || deadline <= completed, 'door-premature-expiry');
+    requireCondition(cleared || (open && after.state === 'OPEN' && after.auto_close_at === deadline),
+      'door-expiry-state');
+    return;
+  }
+  requireCondition(response === 'closed' && open && started < deadline && cleared, 'door-close-transition');
+}
+
+module.exports = { extensionWindow, preDeadline, monitorBeforeDeadline, TIMING_OBSERVATION, exitIntegrity, preservedExits,
+  treatmentReceipts, checkTreatment, checkDoorOpen, checkDoorClose };

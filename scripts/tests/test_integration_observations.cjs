@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { extensionWindow, preDeadline, monitorBeforeDeadline, exitIntegrity, preservedExits } = require('../browser/review-contracts.cjs');
+const { extensionWindow, preDeadline, monitorBeforeDeadline, exitIntegrity, preservedExits,
+  treatmentReceipts, checkTreatment, checkDoorOpen, checkDoorClose } = require('../browser/review-contracts.cjs');
 
 test('P1-01 실제 통과 요청~응답 창의 60초 예약과 30초 예약 거절', () => {
   extensionWindow(160.2, 100, 100.4);
@@ -150,4 +151,113 @@ test('P1-02 관리 Exit 중복/소실 및 Door 참조 손상 검출', () => {
   db.exits.pop(); db.exits[0].door_id = null;
   assert.throws(() => exitIntegrity(db), /reference-mismatch/);
   db.exits.shift(); assert.throws(() => exitIntegrity(db), /count-or-identity/);
+});
+
+function receipt(hp, cost) {
+  const style = { color: 'rgb(145, 219, 165)', fontSynthesisWeight: 'auto' };
+  return {
+    textContent: `체력이 ${hp} 회복됐다. 비용 ${cost}칩을 지불했습니다. 정신력은 회복하지 않습니다.`,
+    querySelectorAll: selector => selector === '.semantic-hp_recovered' ? [{ textContent: String(hp) }] : [],
+    ownerDocument: { defaultView: { getComputedStyle: () => style } },
+  };
+}
+
+function medicalProfile(hp, credits, boundary, ready = 0) {
+  return { hp, credits, recovery: { boundary, ready: { hp: ready } } };
+}
+
+test('E2E-04 같은 경계의 과소 청구를 거절하고 경계 통과 또는 미지급분으로 설명되는 회복만 허용한다', () => {
+  const rows = treatmentReceipts([receipt(9, 2)], new WeakSet());
+  const before = medicalProfile(62, 2000, 100);
+  const after = medicalProfile(76, 1998, 100);
+  const check = ready => checkTreatment(medicalProfile(62, 2000, 100, ready), after, 76, rows);
+  for (const ready of [0, 0.99, 4, 5 - 2e-9]) assert.throws(() => check(ready), /medical-unexplained-hp/);
+  for (const ready of [5 - 0.5e-9, 5, 5.5]) check(ready);
+  // 경계에서 62 → 67, 결제로 67 → 76.
+  checkTreatment(before, medicalProfile(76, 1998, 110), 76, rows, 76 - 67);
+});
+
+test('E2E-04 회복 경계 역행과 양쪽 스냅샷의 누락·비정상 값을 거절한다', () => {
+  const rows = treatmentReceipts([receipt(9, 2)], new WeakSet());
+  const before = medicalProfile(67, 2000, 100);
+  const after = medicalProfile(76, 1998, 110);
+  const check = (a, b) => checkTreatment(a, b, 76, rows);
+  assert.throws(() => check(before, medicalProfile(76, 1998, 90)), /medical-boundary-regression/);
+  for (const recovery of [undefined, {}, { boundary: 100 }, { ready: { hp: 0 } },
+    ...[-10, 101, NaN, Infinity, '100'].map(boundary => ({ boundary, ready: { hp: 0 } })),
+    ...[-1, null, NaN, Infinity, '5', 1e20].map(hp => ({ boundary: 100, ready: { hp } }))]) {
+    assert.throws(() => check({ ...before, recovery }, after), /medical-recovery-state/);
+    assert.throws(() => check(before, { ...after, recovery }), /medical-recovery-state/);
+  }
+});
+
+test('E2E-04 자연 회복이 요금 경계를 넘어도 유료량과 차감액만 대조한다', () => {
+  for (const [boundary, higher] of [[5, 2], [10, 3], [15, 4], [20, 5]]) {
+    const before = medicalProfile(76 - boundary, 2000, 100);
+    for (const free of [0, 1]) {
+      const paid = boundary - free, cost = higher - free;
+      const rows = treatmentReceipts([receipt(paid, cost)], new WeakSet());
+      checkTreatment(before, medicalProfile(76, 2000 - cost, free ? 110 : 100), 76, rows);
+      const wrong = higher - 1 + free;
+      assert.throws(() => checkTreatment(before, medicalProfile(76, 2000 - wrong, free ? 110 : 100), 76,
+        treatmentReceipts([receipt(paid, wrong)], new WeakSet())), /medical-charge/);
+    }
+  }
+});
+
+test('E2E-04 이전 영수증·견적·프롬프트를 제외하고 새 결제 한 건만 인정한다', () => {
+  const old = receipt(9, 2), seen = new WeakSet([old]);
+  const entries = [old, { textContent: '요청 HP 9 회복 예상 비용: 2칩 (실행 시 재계산)' }, { textContent: '>' }];
+  const check = rows => checkTreatment(medicalProfile(62, 2000, 100), medicalProfile(76, 1998, 110), 76, rows);
+  assert.throws(() => check(treatmentReceipts(entries, seen)), /receipt-count/);
+  entries.push(receipt(9, 2));
+  check(treatmentReceipts(entries, seen));
+  entries.push(receipt(9, 2));
+  assert.throws(() => check(treatmentReceipts(entries, seen)), /receipt-count/);
+  for (const tokens of [[], [{ textContent: '8' }], [{ textContent: '9' }, { textContent: '9' }]]) {
+    const bad = { ...receipt(9, 2), querySelectorAll: () => tokens };
+    assert.throws(() => treatmentReceipts([bad], seen), /receipt-format/);
+  }
+});
+
+test('E2E-04 지급량·최종 HP·표시액·차감액·영수증 스타일 오류를 각각 거절한다', () => {
+  const [valid] = treatmentReceipts([receipt(9, 2)], new WeakSet());
+  const check = (row, hp = 76, credits = 1998, start = 62) =>
+    checkTreatment(medicalProfile(start, 2000, 100), medicalProfile(hp, credits, 110), 76, [{ ...valid, ...row }]);
+  for (const hp of [0, -1, 9.5, 15]) assert.throws(() => check({ hp }), /medical-/);
+  assert.throws(() => check({ hp: 21, cost: 5 }, 76, 1995, 55), /medical-recovery/);
+  assert.throws(() => checkTreatment(medicalProfile(62, 2000, 100), medicalProfile(76, 1998, 110), 76, [valid], 8), /medical-recovery/);
+  assert.throws(() => check({}, 75), /medical-recovery/);
+  assert.throws(() => check({ cost: 3 }), /medical-charge/);
+  assert.throws(() => check({}, 76, 1997), /medical-charge/);
+  assert.throws(() => check({ color: '' }), /receipt-style/);
+  assert.throws(() => check({ weight: '' }), /receipt-style/);
+});
+
+test('E2E-04 준비 닫기에서만 이미 닫힘과 마감 정각·경과·요청 중 만료를 구분한다', () => {
+  const open = { state: 'OPEN', auto_close_at: 60 }, closed = { state: 'CLOSED', auto_close_at: null };
+  checkDoorClose(closed, closed, 'already', 40, 41, true);
+  checkDoorClose(open, closed, 'closed', 59, 59.9, true);
+  assert.throws(() => checkDoorClose(open, closed, 'already', 59, 59.9, true), /premature/);
+  for (const [start, end] of [[59, 60], [60, 60], [61, 62]]) {
+    checkDoorClose(open, closed, 'already', start, end, true);
+    checkDoorClose(open, open, 'already', start, end, true);
+    assert.throws(() => checkDoorClose(open, closed, 'already', start, end), /transition/);
+  }
+  assert.throws(() => checkDoorClose(closed, closed, 'already', 40, 41), /transition/);
+  assert.throws(() => checkDoorClose(open, closed, 'closed', 60, 61, true), /transition/);
+});
+
+test('E2E-04 실제 열기에는 새 60초 마감, 닫기에는 성공 응답과 예약 해제가 필요하다', () => {
+  const open = { state: 'OPEN', auto_close_at: 160 }, closed = { state: 'CLOSED', auto_close_at: null };
+  checkDoorOpen(open, 100, 101, 102);
+  checkDoorClose(open, closed, 'closed', 102, 103);
+  assert.throws(() => checkDoorOpen(closed, 100, 101, 102), /not-open/);
+  assert.throws(() => checkDoorOpen(open, 100, 101, 160), /not-open/);
+  assert.throws(() => checkDoorOpen(open, 120, 121, 122), /not-sixty/);
+  for (const bad of [open, { ...closed, auto_close_at: 160 }, { ...closed, state: 'LOCKED' }]) {
+    assert.throws(() => checkDoorClose(open, bad, 'closed', 102, 103), /transition/);
+  }
+  assert.throws(() => checkDoorClose(closed, closed, 'closed', 102, 103), /transition/);
+  assert.throws(() => checkDoorClose(open, closed, '', 102, 103), /transition/);
 });
