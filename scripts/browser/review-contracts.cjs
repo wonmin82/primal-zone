@@ -103,6 +103,17 @@ function checkTreatment(before, after, maxHp, receipts, available = maxHp - befo
     'medical-numbers');
   // 두 조회 사이 자연 회복은 허용하되 유료량에 합산하지 않는다.
   requireCondition(hp >= 1 && hp <= Math.min(20, available) && after.hp - before.hp >= hp && after.hp === maxHp, 'medical-recovery');
+  for (const state of [before.recovery, after.recovery]) {
+    const ready = state?.ready?.hp;
+    requireCondition(Number.isSafeInteger(state?.boundary) && state.boundary >= 0 && state.boundary % 10 === 0 &&
+      Number.isFinite(ready) && ready >= 0 && ready <= Number.MAX_SAFE_INTEGER, 'medical-recovery-state');
+  }
+  requireCondition(after.recovery.boundary >= before.recovery.boundary, 'medical-boundary-regression');
+  if (after.recovery.boundary === before.recovery.boundary) {
+    // 같은 경계에서는 새 기여가 credit에만 쌓인다. commit은 기존 ready의 정수분만 지급한다.
+    const payable = Math.floor(before.recovery.ready.hp + 1e-9);
+    requireCondition(after.hp - before.hp - hp <= payable, 'medical-unexplained-hp');
+  }
   const expected = Math.max(1, Math.ceil((2 * hp + 1) / 10));
   requireCondition(cost === expected && before.credits - after.credits === expected, 'medical-charge');
   requireCondition(color === 'rgb(145, 219, 165)' && weight === 'auto', 'medical-receipt-style');
