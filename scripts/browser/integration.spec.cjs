@@ -1,7 +1,8 @@
 const { test: base, expect, sessions } = require('./fixtures.cjs');
 const { snapshot, timingSnapshot, command, travel, itemCount, party, restart, control } = require('./integration-helpers.cjs');
 const { pollUntil } = require('./safety.cjs');
-const { extensionWindow, monitorBeforeDeadline, exitIntegrity, preservedExits } = require('./review-contracts.cjs');
+const { extensionWindow, monitorBeforeDeadline, exitIntegrity, preservedExits,
+  treatmentReceipts, checkTreatment, checkDoorOpen, checkDoorClose } = require('./review-contracts.cjs');
 // 신규 인증은 정책상 출정 대기실로 이동한다. fixture 방에 teleport하지 않고
 // 실제 Exit 명령으로 각 시나리오의 장소에 도착한다.
 const starts = { 'E2E-02': 'dock', 'E2E-03': 'weapon_shop', 'E2E-04': 'infirmary',
@@ -112,18 +113,62 @@ test('TEST-E2E-04 유료 회복·회복실 Door·무료 침대', async ({ actors
   await command(a, '의무관에게 안녕 말', '〈의료〉를 물어보세요.');
   await expect(a.page.locator('#log [data-dialogue-selection]').filter({ hasText: '의료' }).last()).toBeVisible();
   const before = snapshot().players[a.name].profile;
-  await command(a, '20 회복');
+  const maxHp = a.state.max_hp;
+  expect(a.state.level).toBe(1);
+  expect(before.xp).toBe(0);
+  expect(maxHp).toBe(76);
+  expect(before.hp).toBeGreaterThanOrEqual(maxHp - 20);
+  expect(before.hp).toBeLessThan(maxHp);
+  expect(before.credits).toBe(2000);
+
+  // 프롬프트는 자연 회복만으로도 온다. 기존 행이 밀려나도 새 응답을 구별한다.
+  const entries = a.page.locator('#log > article.log-entry');
+  const mark = () => a.page.evaluateHandle(() => new WeakSet(document.querySelectorAll('#log > article.log-entry')));
+  const previous = await mark();
+  const available = maxHp - a.state.hp;
+  expect(available).toBeGreaterThan(0);
+  await a.command('20 회복');
+  const receipts = () => entries.evaluateAll(treatmentReceipts, previous);
+  await expect.poll(async () => (await receipts()).length).toBeGreaterThan(0);
   const after = snapshot().players[a.name].profile;
-  const hp = after.hp - before.hp;
-  expect(hp).toBeGreaterThan(0);
-  expect(before.credits - after.credits).toBe(Math.max(1, Math.ceil((2 * hp + 1) / 10)));
-  await expect(a.page.locator('#log .semantic-hp_recovered').last()).toHaveCSS('color', 'rgb(145, 219, 165)');
-  await expect(a.page.locator('#log .semantic-hp_recovered').last()).toHaveCSS('font-synthesis-weight', 'auto');
+  checkTreatment(before, after, maxHp, await receipts(), available);
+  await previous.dispose();
+
   await travel(a, 'support_3f_e1');
-  await command(a, '회복실 문 닫아', '회복실 문을 닫았다.');
-  await command(a, '북');
+  const door = () => timingSnapshot().doors.find(d => d.door_id === 'recovery_room_door');
+  const now = () => Date.now() / 1000;
+  async function closeDoor(preparing) {
+    const prior = await mark();
+    const initial = door();
+    const started = now();
+    await a.command('회복실 문 닫아');
+    const responses = () => entries.evaluateAll((rows, seen) => rows.flatMap(row => {
+      if (seen.has(row)) return [];
+      const text = row.textContent.trim();
+      if (text === '회복실 문을 닫았다.') return ['closed'];
+      if (text === '이미 닫혀 있다.') return ['already'];
+      return [];
+    }), prior);
+    await expect.poll(async () => (await responses()).length).toBeGreaterThan(0);
+    const completed = now();
+    const replies = await responses();
+    await prior.dispose();
+    expect(replies).toHaveLength(1);
+    checkDoorClose(initial, door(), replies[0], started, completed, preparing);
+  }
+  async function openDoor() {
+    const started = now();
+    await command(a, '회복실 문 열어', '회복실 문을 열었다.');
+    const completed = now();
+    const opened = door();
+    checkDoorOpen(opened, started, completed, now());
+  }
+  await closeDoor(true);
+  await openDoor();
+  await closeDoor(false);
+  await command(a, '북', '문이 닫혀 있습니다. 먼저 열어 주세요.');
   expect(snapshot().players[a.name].zone).toBe('support_3f_e1');
-  await command(a, '회복실 문 열어', '회복실 문을 열었다.');
+  await openDoor();
   await a.command('북', { prepare: async () => {},
     submit: () => a.page.locator('#exits [data-command="북"]').click() });
   await expect.poll(() => a.state.zone).toBe('recovery_room');
