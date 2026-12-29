@@ -226,6 +226,27 @@ def audit(initial):
     }
 
 
+def crossed():
+    from django.conf import settings
+    from server.conf.at_initial_setup import prepare_world
+    from world.bootstrap import runtime_world_issues
+    from world.rules import RuleError
+    from world.world_format import require_ready
+
+    issues = runtime_world_issues()
+    missing = settings.PRIMAL_SMOKE_CONTENT == "probe"
+    reason = "Room 누락: probe" if missing else "Room 정체성 불일치"
+    assert any(reason in issue for issue in issues), issues
+    for check in (lambda: require_ready(runtime_world_issues), prepare_world):
+        try:
+            check()
+        except RuleError as error:
+            assert "무결성" in str(error)
+        else:
+            raise AssertionError("교차 구성 사본 기동 허용")
+    print("T04 교차 사본 거부", reason)
+
+
 def damaged():
     from django.core.exceptions import ValidationError
     from django.db import connection
@@ -282,6 +303,8 @@ def main(mode):
     elif mode in ("create", "number", "delivery"):
         empty()
         install(mode)
+    elif mode == "crossed":
+        crossed()
     elif mode == "damage":
         damaged()
     elif mode == "history":

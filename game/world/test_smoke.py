@@ -603,6 +603,14 @@ else:
             self.assertEqual(database.stat().st_size, 0)
             self.assertFalse(Path(normal).exists())
 
+            # Force imports from the ordinary project while Evennia resolves GAME_DIR from cwd.
+            isolated = owned / "game"
+            shutil.copytree(game, isolated)
+            result = subprocess.run([sys.executable, "-B", "-P", "-c", load], cwd=isolated,
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertIn("격리 실행", result.stderr)
+            self.assertFalse((isolated / "server/evennia.db3").exists())
+
     def test_smoke_environment_ignores_user_postgres_and_python_settings(self):
         with patch.dict(os.environ, {"PRIMAL_DB_NAME": "do-not-connect", "PRIMAL_DB_PASSWORD": "private",
                                     "DJANGO_SETTINGS_MODULE": "server.conf.settings",

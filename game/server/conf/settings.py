@@ -34,11 +34,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-_isolated = "PRIMAL_SMOKE_RUN_DIR" in os.environ or (Path(__file__).resolve().parents[3] / ".primal-smoke").exists()
-if _isolated and os.environ.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke":
-    raise RuntimeError("격리 실행은 전용 설정만 사용할 수 있습니다.")
+_module = os.environ.get("DJANGO_SETTINGS_MODULE")
+_smoke = _module == "server.conf.settings_smoke"
 
-if os.environ.get("DJANGO_SETTINGS_MODULE") not in ("server.conf.settings_test", "server.conf.settings_smoke"):
+
+def _check_directory(game):
+    if not _smoke and ("PRIMAL_SMOKE_RUN_DIR" in os.environ or (Path(game).resolve().parent / ".primal-smoke").exists()):
+        raise RuntimeError("격리 실행은 전용 설정만 사용할 수 있습니다.")
+
+
+_check_directory(Path(__file__).parents[2])
+_check_directory(Path.cwd())
+if not _smoke and _module != "server.conf.settings_test":
     from world.content_selection import require_normal
 
     require_normal()
@@ -114,6 +121,8 @@ try:
 except ImportError:
     print("secret_settings.py file not found or failed to import.")
 
+
+_check_directory(GAME_DIR)  # noqa: F405
 
 # Check the effective SQLite target after local overrides, including URI filenames.
 for _db in DATABASES.values():  # noqa: F405

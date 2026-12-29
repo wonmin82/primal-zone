@@ -26,7 +26,7 @@ def run(harness, mode):
         print(lines[0], "실패 주입", mode)
     else:
         assert not result.returncode, result.stdout
-        if mode not in ("history", "damage"):
+        if mode not in ("history", "damage", "crossed"):
             record = json.loads(lines.pop())
             print(*lines, sep="\n")
             return record
@@ -61,6 +61,22 @@ def same(before, after):
         assert before[key] == after[key], key
 
 
+def check_copy(project, source, mode):
+    source.owned_database_fingerprint()
+    with tempfile.TemporaryDirectory(dir=project.run_dir.parent) as temp:
+        copy = Harness("quick")
+        copy.run_dir = Path(temp)
+        shutil.copytree(project.run_dir / "game", copy.run_dir / "game")
+        copy.env = dict(project.env, PRIMAL_SMOKE_RUN_DIR=temp, PYTHONPATH=str(copy.run_dir / "game"))
+        bind_database(copy.run_dir, copy.env, project.env["PRIMAL_SMOKE_CONTENT"])
+        database = "evennia-smoke.sqlite3"
+        shutil.copyfile(source.run_dir / database, copy.run_dir / database)
+        before = copy.owned_database_fingerprint()
+        run(copy, mode)
+        if mode == "crossed":
+            assert before == copy.owned_database_fingerprint()
+
+
 def scenario(harness, content):
     start = monotonic()
     harness.prepare(FIXTURE, content=content)
@@ -71,15 +87,7 @@ def scenario(harness, content):
     run(harness, "delivery")
     initial = run(harness, "initial")
     if content == "probe":
-        with tempfile.TemporaryDirectory(dir=harness.run_dir.parent) as temp:
-            copy = Harness("quick")
-            copy.run_dir = Path(temp)
-            shutil.copytree(harness.run_dir / "game", copy.run_dir / "game")
-            copy.env = dict(harness.env, PRIMAL_SMOKE_RUN_DIR=temp, PYTHONPATH=str(copy.run_dir / "game"))
-            bind_database(copy.run_dir, copy.env, content)
-            database = "evennia-smoke.sqlite3"
-            shutil.copyfile(harness.run_dir / database, copy.run_dir / database)
-            run(copy, "damage")
+        check_copy(harness, harness, "damage")
     asyncio.run(login(harness, True))
     same(initial, run(harness, "restart"))
     before = run(harness, "move") if content == "probe" else initial
@@ -98,6 +106,8 @@ def main():
         first = scenario(normal, "normal")
         original = normal.owned_database_fingerprint()
         second = scenario(probe, "probe")
+        check_copy(normal, probe, "crossed")
+        check_copy(probe, normal, "crossed")
         assert original == normal.owned_database_fingerprint()
         for key in ("actions", "bindings"):
             assert first[key] == second[key]
