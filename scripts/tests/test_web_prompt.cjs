@@ -119,11 +119,25 @@ test("NPC 키워드는 승인된 토큰만 버튼으로 렌더링하고 원문�
   assert.equal(row.children[5].textContent, "<img src=x onerror=alert(1)>");
   c.document.fire("click", {target:topic});
   assert.deepEqual(c.socket.sent.at(-1), ["pz_dialogue",["opaque-topic"],{}]);
-  for (const key of ["Enter", " "]) {
+  assert.equal(topic.disabled, true);
+  const count = c.socket.sent.length;
+  c.document.fire("click", {target:topic});
+  assert.equal(c.socket.sent.length, count);
+  c.receive("pz_log", {kind:"chat", segments:[
+    {role:"dialogue_topic",text:"〈진행〉",dialogue_selection:"opaque-progress"},
+  ]});
+  const progress = c.log.lastElementChild.children[0];
+  for (const [key, target, token] of [["Enter", action, "opaque-action"], [" ", progress, "opaque-progress"]]) {
     let prevented = false;
-    c.document.fire("keydown", {target:action,key,preventDefault:()=>{prevented=true;}});
+    const before = c.socket.sent.length;
+    c.document.fire("keydown", {target, key, isComposing:true});
+    assert.equal(c.socket.sent.length, before);
+    c.document.fire("keydown", {target, key, preventDefault:()=>{prevented=true;}});
     assert.equal(prevented, true);
-    assert.deepEqual(c.socket.sent.at(-1), ["pz_dialogue",["opaque-action"],{}]);
+    assert.equal(target.disabled, true);
+    assert.deepEqual(c.socket.sent.at(-1), ["pz_dialogue",[token],{}]);
+    c.document.fire("click", {target});
+    assert.equal(c.socket.sent.length, before + 1);
   }
   const sent = c.socket.sent.length;
   c.document.fire("click", {target:row.children[3]});

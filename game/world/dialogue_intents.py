@@ -61,17 +61,21 @@ def quest_intents(dialogue, identity, credential):
     )
 
 
+def normalized_word(value):
+    return " ".join(value.split()).casefold()
+
+
 def recognize(intents, body):
     """황금색 행동은 등록된 완전 일치만 허용한다. 질문 패턴은 화제에만 적용한다."""
-    value = re.sub(r"\s+", " ", body.strip()).casefold()
+    value = normalized_word(body)
     for intent in sorted(intents, key=lambda item: -item.priority):
-        if value in {intent.keyword.casefold(), *(alias.casefold() for alias in intent.aliases)}:
+        if any(value == normalized_word(word) for word in (intent.keyword, *intent.aliases)):
             return intent
     for intent in intents:
         if intent.mutates_state:
             continue
         for word in (intent.keyword, *intent.aliases):
-            if re.fullmatch(re.escape(word) + r"(?:은|는|이|가|에 대해)? ?(?:뭔가요|알려주세요|알려 주세요|설명해 주세요|어떻게 되나요)[?.!]*", value):
+            if re.fullmatch(re.escape(normalized_word(word)) + r"(?:은|는|이|가|에 대해)? ?(?:뭔가요|알려주세요|알려 주세요|설명해 주세요|어떻게 되나요)[?.!]*", value):
                 return intent
     return None
 
@@ -83,7 +87,9 @@ def intent_errors(type_name, intents=None):
         issues.append(f"{type_name}: Intent ID 중복")
     for intent in intents:
         for word in (intent.keyword, *intent.aliases):
-            key = word.casefold()
+            key = normalized_word(word)
+            if not key:
+                issues.append(f"{type_name}: 빈 키워드 또는 별칭")
             if key in words:
                 issues.append(f"{type_name}: 키워드 충돌: {word}")
             words.add(key)

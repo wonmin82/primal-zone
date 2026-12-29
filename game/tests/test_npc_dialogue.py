@@ -649,10 +649,10 @@ class NPCDialogueTests(NativeItemTest):
             self.assertEqual(len(self.messages(self.char1)), 1)
 
     def test_stale_action_tokens_cannot_report_twice_before_commit(self):
-        self.check_report_order(0)
+        self.assertEqual(self.check_report_order(0), 1)
 
     def test_two_valid_tokens_reverse_order(self):
-        self.check_report_order(1)
+        self.assertEqual(self.check_report_order(1), 1)
 
     def check_report_order(self, first):
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(started=True, generator_fixed=True, boss_defeated=True))
@@ -681,8 +681,8 @@ class NPCDialogueTests(NativeItemTest):
         after = self.char1.profile_snapshot()
         self.assertEqual(after["xp"] - before["xp"], 100)
         self.assertEqual(after["credits"] - before["credits"], 100)
-        self.assertEqual(sum("탐사를 마쳤" in str(value) for value in self.messages(self.char2)), 1)
         self.assertFalse(any("경험치" in str(value) for value in self.messages(self.char2)))
+        return sum("탐사를 마쳤" in str(value) for value in self.messages(self.char2))
 
     def test_selection_tokens_bound_and_single_use(self):
         intent = next(item for item in intents_for("Commander") if item.intent_id == "accept")

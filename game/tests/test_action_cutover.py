@@ -142,10 +142,10 @@ class ActionCutoverTests(NativeItemTest, WorldCommandTest):
 
     def test_historical_provider_attribute_keeps_typed_gateway_and_no_duplicate_ui(self):
         obj = create_object(ActionObject, key="호환 보급함", location=self.char1.location,
-                            attributes=[("action_provider_id", "world.supplycache")])
+                            attributes=[("action_provider_id", "world.emergencylightcache")])
         rows = provider_controls(self.char1, obj)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["action"]["action_id"], "world.supplycache")
+        self.assertEqual(rows[0]["action"]["action_id"], "world.emergencylightcache")
         state = multiplayer_state(self.char1)
         entry = next(entry for entry in state["interactables"] if entry["name"] == obj.key)
         self.assertEqual(entry["actions"], rows)

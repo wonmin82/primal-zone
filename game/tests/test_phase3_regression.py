@@ -605,12 +605,12 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertEqual(list(NumberScope.objects.order_by("pk").values()), scopes)
 
     def test_missing_facility_number_is_not_a_typed_provider_or_stale_web_replacement(self):
-        from typeclasses.interactables import Container, SupplyCache
+        from typeclasses.interactables import Container, EmergencyLightCache
         from world import interactable_services
         from world.actions.gateway import ResultStatus, execute, from_web
         from world.actions.presentation import action_controls, reference_json
 
-        boxes = [create_object(SupplyCache, key="회귀 보급함", location=self.char1.location) for _ in range(2)]
+        boxes = [create_object(EmergencyLightCache, key="회귀 보급함", location=self.char1.location) for _ in range(2)]
         references = [descriptor(obj).reference for obj in boxes]
         self.assertEqual([number_for(ref) for ref in references], [1, 2])
         container = create_object(Container, key="회귀 보관상자", location=self.char1.location)
@@ -631,7 +631,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertNotIn([reference_json(references[0])], [row["action"]["roles"]["provider"] for row in rows])
         live = next(row["action"] for row in rows
                     if row["action"]["roles"]["provider"] == [reference_json(references[1])])
-        with patch("world.interactable_services.supplycache", wraps=interactable_services.supplycache) as effect:
+        with patch("world.interactable_services.emergencylightcache", wraps=interactable_services.emergencylightcache) as effect:
             result = execute(self.char1, self.session, from_web({**old, "request_id": "missing-provider"}, index), index)
             self.assertEqual(result.status, ResultStatus.REFUSED)
             effect.assert_not_called()
@@ -639,10 +639,9 @@ class Phase3EnemySelectionTests(NativeItemTest):
             self.assertEqual(list(SelectionNumber.objects.order_by("pk").values()), numbers)
             self.assertEqual(list(NumberScope.objects.order_by("pk").values()), scopes)
             result = execute(self.char1, self.session, from_web({**live, "request_id": "live-provider"}, index), index)
-            self.assertEqual(result.status, ResultStatus.REFUSED)
+            self.assertEqual(result.status, ResultStatus.SUCCESS)
             self.assertEqual(effect.call_count, 1)
             self.assertEqual(effect.call_args.args[0], boxes[1])
-            self.assertEqual((self.char1.profile_snapshot(), list(ItemEntity.objects.order_by("pk").values())), before)
 
 
 @override_settings(ACTION_CONTENT_PACKAGES=("world.actions.validation_content",))

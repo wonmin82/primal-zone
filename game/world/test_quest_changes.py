@@ -284,6 +284,72 @@ class Decisions(TestCase):
         with self.assertRaises(ValueError):
             self.register().require_valid()
 
+    def test_t28_region_alias_uses_input_normalization_and_reserves_hidden_topics(self):
+        from world.dialogue_intents import quest_intents, recognize
+
+        self.prepare()
+        guide, guard = self.extra.actors
+
+        def register_alias(alias):
+            dialogue = {"role": "Pathfinder", "region_alias": alias}
+            actor = replace(guide, profiles={"dialogue": dialogue})
+            self.extra = replace(self.extra, actors=(actor, guard))
+            return self.register()
+
+        for alias in (" 보고 ", "수락 ", "  ", "", "진행   상황", " 임무", " 의뢰 ",
+                      "수락하겠습니다 ", "화제\t안내", "출입증", " 재발급 ", "재발급해주세요",
+                      "임무에 대해 알려주세요"):
+            with self.subTest(alias=alias):
+                self.assertTrue(register_alias(alias).issues)
+        for alias in ("검사실", "  Test   구역 "):
+            index = register_alias(alias).require_valid()
+            topics = quest_intents(index.actors["guide"].profiles["dialogue"], "extra", None)
+            matched = recognize(topics, alias.strip().lower())
+            self.assertEqual(matched.intent_id, "region")
+            self.assertFalse(matched.mutates_state)
+            self.assertEqual(recognize(topics, alias + " 알려주세요").intent_id, "region")
+            for hidden in ("출입증", "재발급"):
+                self.assertIsNone(recognize(topics, hidden))
+
+    def test_t28_issuer_lines_use_only_declared_keywords(self):
+        self.prepare()
+        guide, guard = self.extra.actors
+        for field in ("mission", "region"):
+            for word in ("출입증", "재발급", "미등록후속", "수락"):
+                with self.subTest(field=field, word=word):
+                    dialogue = {"role": "Pathfinder", field: f"〈{word}〉을 확인하세요."}
+                    actor = replace(guide, profiles={"dialogue": dialogue})
+                    self.extra = replace(self.extra, actors=(actor, guard))
+                    issues = self.register().issues
+                    if word == "수락":
+                        self.assertEqual(issues, [])
+                    else:
+                        self.assertIn(f"guide/{field}", str(issues))
+                        self.assertIn(word, str(issues))
+
+    def test_t28_mission_role_without_assignment_only_offers_greeting(self):
+        self.prepare()
+        guest = replace(self.extra.actors[0], id="guest", name="방문 안내원")
+        self.enterContext(patch.dict(INTERACTABLES, {
+            "guest": dict(INTERACTABLES["guide"], name=guest.name),
+        }))
+        hint = {"target": "guest", "intent": "greeting"}
+        self.extra = replace(self.extra, actors=(*self.extra.actors, guest),
+                             spawns=(*self.extra.spawns, ActorSpawn("probe:guest", "guest", "probe")),
+                             rooms={"probe": dict(self.extra.rooms["probe"], hints=[hint])})
+        self.register().require_valid()
+        for topic in ("accept", "mission", "report", "reissue"):
+            hint["intent"] = topic
+            self.assertIn(f"guest의 미지원 임무 화제 {topic}", str(self.register().issues))
+
+    def test_existing_facilities_cannot_be_replaced_by_investigations(self):
+        self.prepare()
+        for key in ("hq_admin_key_cabinet", "emergency_light_cache", "jungle_cache"):
+            with self.subTest(key=key):
+                steps = self.data["steps"]
+                self.data["steps"] = (steps[0], ("checked", key, "object", "조사"), *steps[2:])
+                self.assertIn("전용 대상", str(self.register().issues))
+
     def test_t36_investigation_facility_requires_exactly_one_step(self):
         self.prepare()
         station = dict(INTERACTABLES["marker"], typeclass="QuestInspection", name="검사 장치")

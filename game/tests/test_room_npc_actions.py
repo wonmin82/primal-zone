@@ -405,3 +405,27 @@ class RoomNpcActionsTests(NativeItemTest, WorldCommandTest):
         self.char1.location = record.location
         self.assertIn("복구 절차", self.raw("정비기록 조사"))
         self.assertTrue(self.char1.profile()["quests"]["radio_tower"]["record_read"])
+
+    def test_marker_controls_and_hint_follow_personal_eligibility(self):
+        from world.actions.presentation import provider_controls
+        from world.observation import context_for
+        from world.room_hints import render
+
+        marker = search_tag("water_marker", category="primal_interactable")[0]
+        self.char1.location = marker.location
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
+
+        def check(expected):
+            self.assertEqual(bool(provider_controls(self.char1, marker)), expected)
+            self.assertEqual("수위 표식 조사" in render(context_for(self.char1)), expected)
+
+        check(False)
+        self.char1.change(lambda p: p["quests"]["deep_jungle"].update(started=True))
+        check(True)
+        self.raw("수위 표식 조사")
+        self.assertEqual(self.char1.profile()["inventory"]["jungle_cell"], 1)
+        check(False)
+        self.char1.change(lambda p: rules.consume(p, "jungle_cell", operation="submit"))
+        check(True)
+        marker.location = self.char1.location = self.rooms["dock"]
+        check(False)

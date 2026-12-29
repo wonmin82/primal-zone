@@ -37,8 +37,21 @@ def offered(caller, provider, profile, observed_at):
         target = resolve_target(caller, provider, observed_at=observed_at)
     except rules.RuleError:
         return False
-    identity = investigation_for(target.definition)
-    return bool(identity and rules.quest_change(profile, identity, "inspect", target).allowed)
+    identity = next((key for key, data in quests.QUESTS.items()
+                     if any(role == "object" and obj == target.definition
+                            for _, obj, role, _ in data["steps"])), None)
+    if target.definition == "supply_cache":
+        identity = "radio_tower"
+    powered = False
+    if target.definition == "generator" and profile["quests"]["radio_tower"]["generator_fixed"]:
+        from evennia.utils.dbserialize import deserialize
+
+        from world.environment_state import lifecycle_script
+        from world.facility_state import normalize_facility_state
+
+        script = lifecycle_script()
+        powered = normalize_facility_state(deserialize(script.db.facilities) if script else None)["states"]["outpost_power"]
+    return bool(identity and rules.quest_change(profile, identity, "inspect", target, powered=powered).allowed)
 
 
 def inspect(caller, provider):

@@ -24,7 +24,8 @@ def render(caller, index, reference, binding, observed_at=None):
         return []
     if profile_snapshot(caller).get("combat_target"):
         return []
-    if config.get("effect") == "quest_inspect":
+    if config.get("effect") in ("quest_inspect", "maintenancelog", "supplycache", "generator",
+                                 "junglemarker", "watermarker", "signaldevice"):
         from world.quest_inspection import offered
 
         if not offered(caller, provider, profile_snapshot(caller), observed_at):

@@ -230,7 +230,7 @@ class TargetIntegrationTests(WorldCommandTest):
         state = multiplayer_state(self.char1, 100)
         controls = [action["action"] for row in state["interactables"] for action in row["actions"]
                     if action.get("action", {}).get("action_id") == "world.supplycache"]
-        self.assertIn(str(objects[1].pk), {action["roles"]["provider"][0]["identity"] for action in controls})
+        self.assertEqual(controls, [])
         for action in ("대화", "조사", "수리"):
             self.char1.execute_cmd("보급상자 모두 " + action)
             self.assertEqual(self.char1.profile(), before)
