@@ -263,10 +263,14 @@ class DoorTarget:
         return [self.name, *DOORS[self.identity]["aliases"], "문", self.direction + " 문"]
 
 
-def current_doors(caller, now=None):
+def current_doors(caller, now=None, *, observation=None):
     from world.observation import context_for, perceives
     room = caller.location
-    if not room or not perceives(context_for(caller, room, now).snapshot, "normal"):
+    if not room:
+        return []
+    if observation is None:
+        observation = context_for(caller, room, now)
+    if observation.viewer != caller or observation.room != room or not perceives(observation.snapshot, "normal"):
         return []
     result = []
     for obj in room.exits:
@@ -398,12 +402,12 @@ def describe_door(caller, target, now):
                       *([ft.text("조작: ", ft.join(examples, " · "))] if examples else []))
 
 
-def exit_block_detail(exit_obj, caller, now=None):
+def exit_block_detail(exit_obj, caller, now=None, *, observation=None):
     """이동 차단 안내와 플레이어에게 관찰된 닫힌 문 여부."""
     state = state_for_exit(exit_obj, now)
     if state in (None, "OPEN"):
         return None, False
-    target = next((t for t in current_doors(caller, now) if t.exit_pk == exit_obj.pk), None)
+    target = next((t for t in current_doors(caller, now, observation=observation) if t.exit_pk == exit_obj.pk), None)
     if not target or state == UNAVAILABLE:
         return "출구를 이용할 수 없습니다.", False
     message = "문이 잠겨 있습니다. 먼저 풀어 주세요." if state == "LOCKED" else "문이 닫혀 있습니다. 먼저 열어 주세요."

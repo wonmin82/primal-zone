@@ -223,13 +223,15 @@ class ExitPresentationTests(WorldCommandTest):
     def test_one_profile_snapshot_per_list_regardless_of_exit_count(self):
         self.char1.change(lambda p: p.update(visited=[]))
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
-        for zone in ("wreck", "support_roof", "jungle_grove"):
+        for zone in ("wreck", "support_roof", "hq_concourse", "jungle_grove"):
             self.char1.location = self.rooms[zone]
             with patch.object(self.char1, "profile_snapshot", wraps=self.char1.profile_snapshot) as read:
                 entries = exit_entries(self.char1, observed_at=100)
                 self.assertEqual(read.call_count, 1, zone)
             self.assertEqual(len(entries), len(ROOMS[zone]["exits"]))
-            if zone == "jungle_grove":
+            if zone == "hq_concourse":
+                self.assertEqual(next(e["status"] for e in entries if e["name"] == "동"), "문 잠김")
+            elif zone == "jungle_grove":
                 self.assertEqual(next(e["status"] for e in entries if e["name"] == "북"), "임무 조건 미충족")
             else:
                 self.assertTrue(all(e["destination_name"] != "미탐사" for e in entries))

@@ -39,7 +39,7 @@ def permission_block(viewer, obj):
     return None
 
 
-def entry_restriction(character, zone, *, exit_obj=None, now=None, profile=None):
+def entry_restriction(character, zone, *, exit_obj=None, now=None, profile=None, observation=None):
     from world.credential_service import has_credential
 
     access = ROOMS.get(zone, {}).get("access", {})
@@ -51,7 +51,7 @@ def entry_restriction(character, zone, *, exit_obj=None, now=None, profile=None)
     if exit_obj is not None:
         from world.doors import exit_block_detail, state_for_exit
 
-        message, visible = exit_block_detail(exit_obj, character, now)
+        message, visible = exit_block_detail(exit_obj, character, now, observation=observation)
         if message:
             if not visible:
                 return Block(Restriction.CLOSED, message)
@@ -65,7 +65,7 @@ def entry_restriction(character, zone, *, exit_obj=None, now=None, profile=None)
     return None
 
 
-def movement_block(character, destination, exit_obj=None, *, now=None, profile=None):
+def movement_block(character, destination, exit_obj=None, *, now=None, profile=None, observation=None):
     if exit_obj is not None:
         if not visible_exit(character, exit_obj) or exit_obj.destination != destination:
             return Block(Restriction.CLOSED, UNAVAILABLE)
@@ -77,7 +77,7 @@ def movement_block(character, destination, exit_obj=None, *, now=None, profile=N
             return denied
     profile = character.profile_snapshot() if profile is None else profile
     block = entry_restriction(character, destination.db.zone_id, exit_obj=exit_obj,
-                              now=now, profile=profile)
+                              now=now, profile=profile, observation=observation)
     if not block and profile.get("combat_target"):
         return Block(Restriction.COMBAT, "전투 중에는 이동할 수 없습니다. '도망'으로 교전을 끝내세요.")
     return block

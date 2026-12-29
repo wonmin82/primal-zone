@@ -37,7 +37,7 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
         destination = obj.destination
         if obj.pk in overlays and name in definition.get("exits", {}):
             map_doors.append(name)
-        block = movement_block(viewer, destination, obj, now=now, profile=profile)
+        block = movement_block(viewer, destination, obj, now=now, profile=profile, observation=context)
         target_data = ROOMS.get(destination.db.zone_id, {}) if destination else {}
         disclosed = False
         if destination and destination.access(viewer, "view"):
