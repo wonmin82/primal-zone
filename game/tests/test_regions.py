@@ -327,6 +327,43 @@ class RegionTests(WorldCommandTest):
             self.assertNotIn("jungle_cell", player.profile()["inventory"])
             self.assert_jungle_hint(player, "포식자")
 
+    def test_cell_loss_recovery_walk_and_report(self):
+        # This is a recovery fixture, not a normal solo victory.
+        player = self.char1
+        player.change(lambda p: p["quests"]["radio_tower"].update(
+            started=True, record_read=True, generator_fixed=True, boss_defeated=True, claimed=True))
+        player.change(lambda p: p["quests"]["deep_jungle"].update(
+            started=True, watch_marked=True, road_marked=True))
+        player.location = self.rooms["jungle_grove"]
+
+        def walk(*steps):
+            for direction, zone in steps:
+                player.execute_cmd(direction)
+                self.assertEqual(player.zone, zone)
+
+        before = player.profile_snapshot()["quests"]
+        player.execute_cmd("신호 장치 조사")
+        self.assertEqual(player.profile_snapshot()["quests"], before)
+        walk(("남", "jungle_road"))
+        for _ in range(2):
+            player.execute_cmd("수위 표식 조사")
+            self.assertEqual(player.profile_snapshot()["inventory"]["jungle_cell"], 1)
+        walk(("북", "jungle_grove"))
+        player.execute_cmd("신호 장치 조사")
+        self.assertNotIn("jungle_cell", player.profile_snapshot()["inventory"])
+        self.assertTrue(player.profile_snapshot()["quests"]["deep_jungle"]["gate_open"])
+        walk(("북", "jungle_gate"), ("북", "jungle_nest"))
+        boss = room_enemies(player.location)[0]
+        boss.engage(player, now=100)
+        boss.db.contribution = {player.id: {"damage": 30, "last_action_at": 105, "group": f"player:{player.id}"}}
+        boss.hp = 0
+        boss.finish_death(player, now=105, rng=Random(1))
+        self.assertTrue(player.profile_snapshot()["quests"]["deep_jungle"]["boss_defeated"])
+        walk(("남", "jungle_gate"), ("남", "jungle_grove"), ("남", "jungle_road"), ("서", "jungle_edge"))
+        player.execute_cmd("선발대 길잡이에게 보고 말")
+        self.assertTrue(player.profile_snapshot()["quests"]["deep_jungle"]["claimed"])
+        walk(("남", "ridge"), ("남", "marsh"), ("남", "trail"), ("남", "grass"), ("남", "dock"))
+
     def test_displaced_apex_does_not_advance_accepted_quest(self):
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
         self.char1.change(lambda p: p["quests"]["deep_jungle"].update(started=True))

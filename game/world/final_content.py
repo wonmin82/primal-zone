@@ -10,6 +10,7 @@ from world.content.validation.drops import (
     drop_errors,
     progression_errors,
 )
+from world.content.validation.references import firearm_error
 from world.firearms import STANDARD_MAGAZINES
 from world.item_entities.policy import can_item_operation, definition_errors
 from world.quests import QUESTS
@@ -35,7 +36,9 @@ def errors(*, include_drops=True):
         for key in ("value", "purchase_unit_value", "resale_unit_value"):
             if key in definition and (type(definition[key]) is not int or definition[key] < 0):
                 issues.append(f"{identity}: 가격이 올바르지 않습니다.")
-        if definition.get("firearm_family"):
+        if issue := firearm_error(identity, definition):
+            issues.append(issue)
+        elif definition.get("firearm_family"):
             cost = package_costs(identity)
             if (cost["package"] <= cost["body_resale"] + cost["magazine_resale"] + cost["ammo_resale"]
                     or cost["package"] - cost["body_resale"] - cost["magazine_resale"] < cost["ammo_buy"]):

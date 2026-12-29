@@ -212,6 +212,7 @@ class Decisions(TestCase):
         self.profile["quests"][JUNGLE]["claimed"] = True
         self.apply("extra", "accept", ISSUER)
         token = deepcopy(ITEMS["water"])
+        token.update(name="시험 교환권", aliases=[])
         token["operation_policy"]["submit"] = True
         self.enterContext(patch.dict(ITEMS, {"token": token}))
         effect = self.data["investigations"]["checked"]
@@ -242,8 +243,8 @@ class Decisions(TestCase):
         self.assertFalse(self.decide("extra", "report", ISSUER).allowed)
         self.apply("extra", "inspect", MARKER)
         self.enterContext(patch.dict(ITEMS, {
-            "permit": dict(ITEMS["special_supply_pass"], credential_properties={"quest": "extra"}),
-            "medal": dict(ITEMS[BOSS_REWARDS[TOWER]], tier=None),
+            "permit": dict(ITEMS["special_supply_pass"], name="시험 출입증", aliases=[], credential_properties={"quest": "extra"}),
+            "medal": dict(ITEMS[BOSS_REWARDS[TOWER]], name="시험 훈장", aliases=[], tier=None),
         }))
         parts = {"xp": 5, "credits": 7, "items": {"water": 2}, "equipment": "medal", "credential": "permit"}
         for mask in range(32):
@@ -404,7 +405,7 @@ class Decisions(TestCase):
     def test_t36_only_grants_count_as_sources(self):
         self.prepare()
         sample = deepcopy(ITEMS["water"])
-        sample.update(tier=1, submit_to=("extra", "marker"))
+        sample.update(name="시험 시료", aliases=[], tier=1, submit_to=("extra", "marker"))
         sample["operation_policy"]["submit"] = True
         self.enterContext(patch.dict(ITEMS, {"sample": sample}))
         effect = self.data["investigations"]["checked"]

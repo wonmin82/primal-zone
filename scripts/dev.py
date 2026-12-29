@@ -57,7 +57,7 @@ def setup():
 def main():
     parser = argparse.ArgumentParser(description="Primal Zone local development")
     parser.add_argument(
-        "command", choices=["setup", "start", "stop", "reload", "test", "check", "admin-password",
+        "command", choices=["setup", "start", "stop", "reload", "test", "check", "content-check", "admin-password",
                             "smoke", "smoke-full", "migrate-items"]
     )
     parser.add_argument("test_labels", nargs="*", help="선택한 Evennia 테스트 경로")
@@ -91,6 +91,11 @@ def main():
             "--settings", "settings_test", "--noinput", "--parallel", str(workers),
             "--timing", *options,
         )
+    elif command == "content-check":
+        sys.path.insert(0, str(GAME))
+        from world.content_check import main as content_check
+
+        raise SystemExit(content_check())
     elif command == "check":
         run("-m", "ruff", "check", "game", "scripts", cwd=ROOT)
     elif command in ("smoke", "smoke-full"):

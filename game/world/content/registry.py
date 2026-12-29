@@ -34,6 +34,10 @@ def assemble(declarations, interactables):
         if not isinstance(region.metadata, dict) or not isinstance(region.rooms, dict):
             result.issues.append(f"{source}: 지역 또는 방 목록 형식 오류, 소속 검사 생략")
             continue
+        expected = region.protected_by
+        if expected is not None and (not isinstance(expected, tuple) or len(expected) != 2
+                                     or not all(isinstance(part, str) and part.strip() for part in expected)):
+            result.issues.append(f"{source}.protected_by: 임무·플래그 쌍이 필요합니다. 보호 검사 생략")
         packages.append((source, region))
         metadata = dict(region.metadata, rooms=tuple(region.rooms))
         if "map" in metadata:
@@ -103,12 +107,21 @@ def register(declarations, interactables, items, shops, doors):
     from .validation.headquarters import elevator_errors, headquarters_errors
     from .validation.policies import door_errors, shop_errors
     from .validation.quests import quest_errors
-    from .validation.references import room_reference_errors, service_errors
+    from .validation.references import (
+        alias_errors,
+        facility_errors,
+        item_field_errors,
+        room_reference_errors,
+        service_errors,
+    )
 
     index = assemble(declarations, interactables)
     issues = index.issues
     issues.extend(headquarters_errors(index.rooms, index.regions))
     issues.extend(elevator_errors(index.rooms, index.regions))
+    issues.extend(item_field_errors(items))
+    issues.extend(alias_errors(items))
+    issues.extend(facility_errors(FACILITIES, registration=True))
     issues.extend(service_errors(interactables, index.rooms, shops))
     issues.extend(room_reference_errors(index.rooms, interactables, items, FACILITIES))
     issues.extend(acquisition.errors(items, shops, index.loot, index.quests))
@@ -119,4 +132,14 @@ def register(declarations, interactables, items, shops, doors):
     issues.extend(drop_errors(index.enemies, index.loot, items))
     issues.extend(progression_errors(index.quests, shops, items, interactables))
     issues.extend(selection.errors(index, interactables, items, doors))
+    if issues:
+        # Preserve independent map diagnostics before invalid registration aborts import.
+        try:
+            from world.map_metadata import build_catalog
+
+            build_catalog(index.rooms, index.regions, index.room_region)
+        except ValueError as exc:
+            issues.append(f"지도: {exc}")
+        except (ImportError, KeyError, TypeError, AttributeError):
+            issues.append("지도: 선행 등록 오류로 참조 검사 생략")
     return index

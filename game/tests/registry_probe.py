@@ -1,7 +1,11 @@
 """명시적으로 실행하는 격리 비용 진단. 일반 테스트 탐색에서는 제외한다."""
 
+import os
+import subprocess
 import sys
+import unittest
 from collections import Counter
+from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
@@ -21,7 +25,7 @@ class RegistryProbe(test_recovery.RecoveryTests):
 
         def count(frame, event, arg):
             if event == "call" and frame.f_code.co_name in {
-                "assemble", "build_catalog", "validate_geometry", "layout", "reconcile_recovery",
+                "assemble", "explore", "ancestors", "build_catalog", "validate_geometry", "layout", "reconcile_recovery",
                 "begin_command_output", "execute_cmd", "move_to", "invoke",
             }:
                 calls[frame.f_code.co_name] += 1
@@ -55,6 +59,8 @@ class RegistryProbe(test_recovery.RecoveryTests):
                 after = player.profile_snapshot()
                 print("COST", command, now, sample, round(elapsed, 3), len(queries), writes(hook_queries),
                       writes(queries) - writes(hook_queries), after["hp"], after["mental"], player.zone, dict(calls))
+                for name in ("assemble", "build_catalog", "validate_geometry", "layout", "explore", "ancestors"):
+                    self.assertEqual(calls[name], 0, name)
                 if command == "남":
                     self.assertEqual(player.zone, "support_3f_c")
                 else:
@@ -65,3 +71,21 @@ class RegistryProbe(test_recovery.RecoveryTests):
                         self.assertEqual(writes(queries), 0)
                     else:
                         self.assertGreater(after["hp"], before["hp"])
+
+
+class IsolatedProbe(unittest.TestCase):
+    def test_cost(self):
+        code = """
+from world.content_selection import select_probe
+select_probe()
+import django
+django.setup()
+from django.conf import settings
+from django.core.management import call_command
+from world.content import ROOMS
+assert settings.DATABASES["default"]["NAME"] == ":memory:" and "probe" in ROOMS
+call_command("test", "tests.registry_probe.RegistryProbe.test_cost", interactive=False, parallel=1)
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).resolve().parents[1],
+                       env={**os.environ, "DJANGO_SETTINGS_MODULE": "server.conf.settings_test"},
+                       check=True, timeout=180)

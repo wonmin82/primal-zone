@@ -5,9 +5,11 @@ from math import isfinite
 from numbers import Real
 
 from world.dialogue_intents import intent_errors, intents_for
+from world.firearms import STANDARD_MAGAZINES
 from world.progression import ATTRIBUTES, SKILLS
 
 from ..headquarters import ROOF_ROOMS
+from ..interactables import ACTIONS
 from .policies import REQUIRED_SHOPS
 
 
@@ -60,7 +62,7 @@ def room_reference_errors(rooms, interactables, items, facilities):
             if not isinstance(options, (list, tuple)) or hint[field] not in options:
                 issues.append(f"{path}.{field}: {label} 대상이 {hint[field]}을 지원하지 않습니다.")
         access = room.get("access")
-        if access is not None:
+        if "access" in room:
             if not isinstance(access, Mapping):
                 issues.append(f"{zone}.access: 사전이 아니므로 출입증 검사 생략")
                 continue
@@ -84,6 +86,12 @@ def service_errors(interactables, rooms, shops):
         if not isinstance(row, Mapping):
             issues.append(f"{path}: 시설 형식 오류, 배치 검사 생략")
             continue
+        if not _text(row.get("name")):
+            issues.append(f"{path}.name: 필수 이름 누락 또는 형식 오류")
+        if "aliases" not in row:
+            issues.append(f"{path}.aliases: 필수 별칭 목록 누락")
+        else:
+            issues.extend(_alias_shape(path, row["aliases"]))
         valid[identity] = row
         zone = row.get("room")
         if not _text(zone) or zone not in rooms:
@@ -93,6 +101,9 @@ def service_errors(interactables, rooms, shops):
         kind = row.get("typeclass")
         if not _text(kind):
             issues.append(f"{path}.typeclass: 역할 누락으로 대화 검사 생략")
+            continue
+        if kind not in ACTIONS:
+            issues.append(f"{path}.typeclass: 미등록 시설 역할 {kind}, 행동·대화 검사 생략")
             continue
         issues.extend(intent_errors(kind))
         if kind == "Shopkeeper" and (not _text(row.get("shop_id")) or row["shop_id"] not in shops):
@@ -128,4 +139,88 @@ def service_errors(interactables, rooms, shops):
         row = valid.get(identity, {})
         if row.get("typeclass") != role or row.get("actions") not in (actions, list(actions)):
             issues.append(f"{identity}: {role} 행동 정의가 올바르지 않습니다.")
+    return issues
+
+
+def facility_errors(facilities, *, registration=False):
+    issues = []
+    if "outpost_power" not in facilities:
+        issues.append("FACILITIES[outpost_power]: 필수 전원 누락, 초기 상태 검사 생략")
+    for identity, definition in facilities.items():
+        if not isinstance(identity, str) or not identity.strip() or not isinstance(definition, dict):
+            issues.append(f"{identity}: 시설 상태 정의가 유효하지 않습니다.")
+        elif type(definition.get("default")) is not bool:
+            path = f"FACILITIES[{identity}].default" if registration else identity
+            issues.append(f"{path}: 시설 기본 상태는 참/거짓이어야 합니다.")
+    return issues
+
+
+def _alias_shape(path, aliases):
+    if not isinstance(aliases, (tuple, list)):
+        yield f"{path}.aliases: {type(aliases).__name__} 대신 목록 필요, 별칭 비교 생략"
+        return
+    for index, alias in enumerate(aliases):
+        if not _text(alias):
+            reason = "빈 문자열" if isinstance(alias, str) else type(alias).__name__
+            yield f"{path}.aliases[{index}]: {reason} 별칭 비교 생략"
+
+
+def firearm_error(identity, data):
+    family = data.get("firearm_family")
+    weapon = data.get("weapon_type") == "firearm"
+    if "firearm_family" not in data and not weapon:
+        return None
+    if not _text(family) or family not in STANDARD_MAGAZINES or not weapon:
+        return f"ITEMS[{identity}].firearm_family: 총기 종류 오류 {family!r}, 패키지 가격 검사 생략"
+    return None
+
+
+def item_field_errors(items):
+    def positive(value):
+        return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
+
+    for key, data in items.items():
+        if not isinstance(data, Mapping):
+            continue
+        if issue := firearm_error(key, data):
+            yield issue
+        path = f"ITEMS[{key}]"
+        if not _text(data.get("name")):
+            yield f"{path}.name: 필수 이름 누락 또는 형식 오류"
+        yield from _alias_shape(path, data.get("aliases", ()))
+        if "power_source" in data:
+            source = data["power_source"]
+            if (not isinstance(source, Mapping) or not _text(source.get("type"))
+                    or not positive(source.get("capacity_seconds"))):
+                yield f"{path}.power_source: 전원 정의가 유효하지 않습니다."
+        if "light_source" in data:
+            light = data["light_source"]
+            if (not isinstance(light, Mapping) or not positive(light.get("strength"))
+                    or type(light.get("range")) is not int or light["range"] < 0
+                    or not _text(light.get("power_type"))):
+                yield f"{path}.light_source: 광원 정의가 유효하지 않습니다."
+
+
+def alias_errors(items):
+    from world.selection_numbers.keys import normalized
+
+    seen, issues = {}, []
+    for identity, definition in items.items():
+        if not isinstance(definition, Mapping):
+            continue
+        aliases = definition.get("aliases", ())
+        fields = [("id", identity), ("name", definition.get("name"))]
+        if isinstance(aliases, (tuple, list)):
+            fields.extend((f"aliases[{i}]", alias) for i, alias in enumerate(aliases))
+        for field, name in fields:
+            if not _text(name):
+                continue
+            key = normalized(name)
+            path = f"ITEMS[{identity}].{field}"
+            if not key:
+                issues.append(f"{path}: 정규화하면 비어 있는 이름")
+                continue
+            owner, source = seen.setdefault(key, (identity, path))
+            if owner != identity:
+                issues.append(f"{path}: 정규화 이름/alias가 {source}와 충돌합니다: {name}")
     return issues

@@ -24,6 +24,8 @@ class Region:
     links: tuple[Link, ...] = ()
     actors: tuple[ActorDefinition, ...] = ()
     spawns: tuple[ActorSpawn, ...] = ()
+    # Independent authoring invariant, never an implicit movement or acceptance rule.
+    protected_by: tuple[str, str] | None = None
 
 
 @dataclass

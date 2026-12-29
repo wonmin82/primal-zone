@@ -26,7 +26,13 @@ from world.content.registry import assemble
 from world.content.validation import headquarters, policies, selection
 from world.content.validation.drops import drop_errors, progression_errors
 from world.content.validation.quests import quest_errors
-from world.content.validation.references import room_reference_errors, service_errors
+from world.content.validation.references import alias_errors as alias_errors
+from world.content.validation.references import (
+    facility_errors,
+    item_field_errors,
+    room_reference_errors,
+    service_errors,
+)
 from world.item_entities.policy import definition_errors
 from world.map_layout import MapDeclarationInvalid
 from world.map_metadata import build_catalog, validate_geometry
@@ -35,19 +41,6 @@ from world.quests import QUESTS
 
 def positive_number(value):
     return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
-
-
-def alias_errors(items):
-    from world.targets import normalized
-
-    seen, issues = {}, []
-    for identity, definition in items.items():
-        for name in (identity, definition["name"], *definition.get("aliases", ())):
-            key = normalized(name)
-            if key in seen and seen[key] != identity:
-                issues.append(f"{identity}: 정규화 이름/alias가 {seen[key]}와 충돌합니다: {name}")
-            seen[key] = identity
-    return issues
 
 
 def _attack_narration_errors(identity, narration):
@@ -121,11 +114,7 @@ def errors(interactables):
     issues.extend(room_reference_errors(ROOMS, interactables, ITEMS, FACILITIES))
     if type(SALVAGE_CREDIT_RATE) is not int or SALVAGE_CREDIT_RATE <= 0:
         issues.append("회수부품 정산율은 양의 정수여야 합니다.")
-    for identity, definition in FACILITIES.items():
-        if not isinstance(identity, str) or not identity.strip() or not isinstance(definition, dict):
-            issues.append(f"{identity}: 시설 상태 정의가 유효하지 않습니다.")
-        elif type(definition.get("default")) is not bool:
-            issues.append(f"{identity}: 시설 기본 상태는 참/거짓이어야 합니다.")
+    issues.extend(facility_errors(FACILITIES))
     if len(ENEMIES) != sum(len(enemies) for enemies in REGION_ENEMIES.values()):
         issues.append("Enemy type ID가 지역 사이에서 중복되었습니다.")
     membership = [zone for region in REGIONS.values() for zone in region["rooms"]]
@@ -183,13 +172,7 @@ def errors(interactables):
         issues.extend(definition_errors(key, data))
         issues.extend(item_attack_narration_errors(key, data))
         issues.extend(recovery_errors(key, data, "recovery_bonus"))
-        source = data.get("power_source")
-        if source and (not isinstance(source.get("type"), str) or not source["type"].strip() or not positive_number(source.get("capacity_seconds"))):
-            issues.append(f"{key}: 전원 정의가 유효하지 않습니다.")
-        light = data.get("light_source")
-        if light and (not positive_number(light.get("strength")) or type(light.get("range")) is not int or light["range"] < 0 or not isinstance(light.get("power_type"), str) or not light["power_type"].strip()):
-            issues.append(f"{key}: 광원 정의가 유효하지 않습니다.")
-    issues.extend(alias_errors(ITEMS))
+    issues.extend(item_field_errors(ITEMS))
     for zone, data in WEATHER_ZONES.items():
         if data.get("initial") not in WEATHERS:
             issues.append(f"{zone}: 초기 날씨가 없습니다.")

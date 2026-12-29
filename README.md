@@ -146,6 +146,7 @@ NPC를 찾지 못한 `에게` 문장은 원문 전체가 공개된다. 비공개
 
 ```sh
 uv run python scripts/dev.py check
+uv run python scripts/dev.py content-check
 uv run python scripts/dev.py test
 uv run python scripts/dev.py smoke
 uv run python scripts/dev.py reload
@@ -155,10 +156,13 @@ uv run python scripts/dev.py stop
 | 명령 | 역할 |
 | --- | --- |
 | `check` | Ruff로 코드를 검사한다. |
+| `content-check` | DB 없이 등록·지도·임무 동선과 전지 복구를 검사한다. 실패·미완료는 0 이외로 종료한다. |
 | `test` | 순수 규칙과 Evennia 통합 테스트를 실행한다. |
 | `smoke` | 격리 서버·SQLite·fixture 계정으로 실제 WebSocket·scheduler 연결을 빠르게 검사한다. |
 | `reload` | 실행 중인 게임 Server의 코드를 다시 불러온다. Portal listener 설정 변경은 stop/start가 필요하다. |
 | `stop` | 실행 중인 서버를 종료한다. |
+
+지역 전체가 특정 진행 전까지 보호되어야 하면 지역 메타데이터의 `requires`로 실제 출입을 제한하고 `Region.protected_by`에 검사할 `(임무 ID, 플래그)` 쌍을 선언한다. 개방 지역의 후속 임무에는 임무 자체의 `requires`만 둔다. 보스 배치는 지역 공개 여부와 별도로 검사한다.
 
 병렬·선별 테스트, DB 격리, Quick/Full smoke 차이, 수동 확인과 과거 CI·실패 이력은 [테스트 안내](docs/playtest.md#6-자동-테스트-실행)에 있다.
 검사는 플레이 DB와 운영 인증 설정을 보존한다. 웹 입력 변경은 영향에 따라 입력·조합 이벤트·명령 전송의 자동 회귀와 브라우저 E2E를 실행한다. 실제 OS 한글 IME는 과거 `USER-CONFIRMED` 결과를 재사용하며 관례적으로 수동 재검증하지 않는다. 자세한 기준은 [작업 지침](AGENTS.md#검증-근거와-보고)을 따른다.

@@ -10,6 +10,9 @@ def prepare_world():
     from world.world_format import initialize_world
 
     def build():
+        from world.content_check import check
+
+        check()
         create_objects()
         build_world()
         before_commit("initial-numbers", verify_initial)

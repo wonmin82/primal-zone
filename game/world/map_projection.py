@@ -256,12 +256,7 @@ def project(viewer, catalog, sheet, *, current, visited, now, center=None, near=
             keys[zone]: (ROOMS[zone]["name"], *catalog.room_aliases.get(zone, ()))
             for zone in nodes & visited
         })
-    edge_pairs = {(source, target) for source, _, target in edges}
-    visible_edges = {(source, direction) for source, direction, _ in edges}
-    positions = {keys[zone]: (keys[ref], offset) for zone, (ref, offset) in catalog.positions.items()
-                 if zone in keys and ref in keys and ((zone, ref) in edge_pairs or (ref, zone) in edge_pairs)}
-    routes = {(keys[source], direction): points for (source, direction), points in catalog.routes.items()
-              if (source, direction) in visible_edges}
+    positions, routes = public_hints(catalog, keys, edges)
     # 비방향 출구는 목록에서 한도를 적용한다. 정식 8방향은 배치에서 제한된다.
     ordered = {name: index for index, name in enumerate(ordered_directions(sorted({name for name, _ in notices})))}
     notices.sort(key=lambda entry: ordered[entry[0]])
@@ -274,3 +269,13 @@ def project(viewer, catalog, sheet, *, current, visited, now, center=None, near=
         tuple((keys[zone], direction, symbol) for zone, direction, symbol in bounds if direction in PLANAR),
         tuple(notices[:12]), keys.get(current), keys.get(center), omitted,
     )
+
+
+def public_hints(catalog, keys, edges):
+    edge_pairs = {(source, target) for source, _, target in edges}
+    visible_edges = {(source, direction) for source, direction, _ in edges}
+    positions = {keys[zone]: (keys[ref], offset) for zone, (ref, offset) in catalog.positions.items()
+                 if zone in keys and ref in keys and ((zone, ref) in edge_pairs or (ref, zone) in edge_pairs)}
+    routes = {(keys[source], direction): points for (source, direction), points in catalog.routes.items()
+              if (source, direction) in visible_edges}
+    return positions, routes
