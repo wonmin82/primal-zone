@@ -30,13 +30,13 @@ def require(condition, message):
         raise ActorDefinitionError(message)
 
 
-def _identity(value):
+def valid_identity(value):
     return type(value) is str and bool(re.fullmatch(r"[a-z][a-z0-9_.:-]*", value))
 
 
 def _table(values, expected):
     entries = tuple(values.values()) if isinstance(values, Mapping) else tuple(values)
-    require(all(isinstance(value, expected) and _identity(value.id) for value in entries), "콘텐츠 ID/자료형 오류")
+    require(all(isinstance(value, expected) and valid_identity(value.id) for value in entries), "콘텐츠 ID/자료형 오류")
     require(len({value.id for value in entries}) == len(entries), "콘텐츠 ID 중복")
     if isinstance(values, Mapping):
         require(all(key == value.id for key, value in values.items()), "콘텐츠 키와 ID 불일치")
@@ -77,6 +77,18 @@ def _combat_narration(actor):
             f"{actor.id}: 특수 공격 예고 문구 형식 오류")
 
 
+def validate_initial_hp(actor):
+    """정적 초기값만 검증한다. 저장된 피해·재생성 상태에는 적용하지 않는다."""
+    if "combat" not in actor.capabilities:
+        return
+    state = actor.defaults.get("combat_state")
+    hp = state.get("hp") if isinstance(state, Mapping) else None
+    profile = actor.profiles.get("combat", {})
+    maximum = profile.get("hp", profile.get("max_hp"))
+    require(type(hp) is int and hp > 0 and (maximum is None or type(maximum) is int and hp <= maximum),
+            f"{actor.id}: 전투 Actor 초기 HP 범위 오류 {hp!r}/{maximum!r}")
+
+
 def validate_definitions(definitions, capabilities, spawns=(), *, index=None, room_ids=None):
     """완전한 구성 집합을 검증한다. 실행 가능성은 현재 Gateway/도메인에서 재검증한다."""
     actors = _table(definitions, ActorDefinition)
@@ -85,14 +97,14 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
     for descriptor in descriptors.values():
         for field in (descriptor.required_profiles, descriptor.binding_ids, descriptor.conflicts,
                       descriptor.active_states):
-            require(len(set(field)) == len(field) and all(_identity(value) for value in field),
+            require(len(set(field)) == len(field) and all(valid_identity(value) for value in field),
                     "Capability 참조 중복/형식 오류")
         schemas = dict(descriptor.profile_schemas)
         require(len(schemas) == len(descriptor.profile_schemas), "Profile Schema 중복")
         require(set(descriptor.required_profiles) <= schemas.keys(), "필수 Profile Schema 누락")
         require(set(descriptor.conflicts) <= descriptors.keys(), "미존재 충돌 Capability")
         for name, schema in schemas.items():
-            require(_identity(name) and all(isinstance(arg, ArgumentDefinition) for arg in schema),
+            require(valid_identity(name) and all(isinstance(arg, ArgumentDefinition) for arg in schema),
                     "Profile Schema 형식 오류")
             try:
                 _arguments(schema)
@@ -110,10 +122,10 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
         require(all(value is None or type(value) is str and value.strip()
                     for value in (actor.subtype, actor.faction)), "Actor 분류 메타데이터 오류")
         _presentation(actor.presentation)
-        require(_identity(actor.action_provider_id), "Actor Provider ID 오류")
+        require(valid_identity(actor.action_provider_id), "Actor Provider ID 오류")
         require(isinstance(actor.profiles, Mapping) and isinstance(actor.defaults, Mapping),
                 "Actor Profile과 초기 상태는 Mapping이어야 합니다.")
-        require(all(_identity(c) for c in actor.capabilities) and len(set(actor.capabilities)) == len(actor.capabilities)
+        require(all(valid_identity(c) for c in actor.capabilities) and len(set(actor.capabilities)) == len(actor.capabilities)
                 and set(actor.capabilities) <= descriptors.keys(), "Capability 중복/미존재 참조")
         _combat_narration(actor)
         require("duel" not in actor.capabilities or "combat" in actor.capabilities,
@@ -154,9 +166,7 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
                 spec = actor.combat_narration
                 require(spec.special_attack is not None and spec.telegraph is not None,
                         f"{actor.id}: 특수 공격 주기에는 공격 문구와 예고가 필요합니다.")
-            combat_state = actor.defaults.get("combat_state")
-            hp = combat_state.get("hp") if isinstance(combat_state, Mapping) else None
-            require(type(hp) is int and hp >= 0, "전투 Actor의 초기 HP가 필요합니다.")
+            validate_initial_hp(actor)
         else:
             require("combat_state" not in actor.defaults, "전투 상태에는 Combat Capability가 필요합니다.")
         require(set(actor.profiles) <= profiles, "보유 Capability가 소유하지 않는 Profile")
@@ -170,7 +180,7 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
                     except RegistryError as error:
                         raise ActorDefinitionError(str(error)) from error
     for spawn in placements.values():
-        require(spawn.actor_id in actors and _identity(spawn.room_id), "Spawn Actor/Room 참조 오류")
+        require(valid_identity(spawn.actor_id) and spawn.actor_id in actors and valid_identity(spawn.room_id), "Spawn Actor/Room 참조 오류")
         if room_ids is not None:
             require(spawn.room_id in room_ids, "Spawn 미존재 Room")
         key = (spawn.room_id, normalized(actors[spawn.actor_id].name))

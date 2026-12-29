@@ -12,7 +12,7 @@ from world.multiplayer import world_change
 from world.selection_numbers import keys
 
 from . import content
-from .validation import ActorDefinitionError, validate_definitions
+from .validation import ActorDefinitionError, validate_definitions, validate_initial_hp
 
 
 def _mutable(value):
@@ -95,6 +95,7 @@ def create_actor(actor_id, location, *, name=None, spawn_id=None, selection_grou
     from typeclasses.actors import Actor
 
     definition = content.ACTORS[actor_id]
+    validate_initial_hp(definition)
     attributes = [("actor_id", actor_id),
                   ("selection_definition_id", actor_id),
                   ("selection_group_id", selection_group or keys.actor_group(actor_id)),

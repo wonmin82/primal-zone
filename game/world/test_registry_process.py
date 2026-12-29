@@ -19,12 +19,19 @@ def inspect_process(probe):
     loaded_regions = selected_regions()
     from world.actors.content import ACTOR_SPAWNS, ACTORS, CAPABILITIES
     from world.actors.validation import validate_definitions
-    from world.content import ENEMIES, LOOT, REGIONS, ROOMS
+    from world.content import ENEMIES, LOOT, REGIONS, ROOMS, spawn_id_for
     from world.map_metadata import catalog
     from world.quests import QUESTS
 
+    if probe:
+        for identity in ("scavenger", "probe_enemy"):
+            try:
+                spawn_id_for("probe", identity)
+            except ValueError:
+                continue
+            raise AssertionError("명시적 배치의 단일 ID 합성 허용")
     sheets = catalog().sheets
-    loaded = {"django", "evennia", "typeclasses"} & sys.modules.keys()
+    loaded = {"django", "evennia", "typeclasses", "twisted", "world.actions.synchronous"} & sys.modules.keys()
     if loaded:
         raise AssertionError(f"순수 선언에 런타임 종속성 유입 {loaded}")
     try:

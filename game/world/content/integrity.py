@@ -15,7 +15,6 @@ from world.content import (
     ROOM_REGION,
     ROOMS,
     SHOP_CATALOGS,
-    spawn_id_for,
 )
 from world.content.directions import OPPOSITE_DIRECTIONS
 from world.content.doors import DOORS
@@ -23,6 +22,7 @@ from world.content.economy import SALVAGE_CREDIT_RATE
 from world.content.environment import EXPOSURES, LIGHT_PROFILES, WEATHER_ZONES, WEATHERS
 from world.content.facilities import FACILITIES
 from world.content.final_items import BAREHAND_NARRATION
+from world.content.registry import spawn_id
 from world.content.validation import headquarters, policies
 from world.content.validation.drops import drop_errors, progression_errors
 from world.content.validation.quests import quest_errors
@@ -183,7 +183,7 @@ def errors(interactables):
             if not isinstance(enemy, str) or enemy not in ENEMIES:
                 issues.append(f"{zone}: {enemy} 정의가 없습니다.")
                 continue
-            identity = spawn_id_for(zone, enemy)
+            identity = spawn_id(room, zone, enemy)
             if isinstance(identity, str):
                 spawns.append(identity)
             else:

@@ -5,10 +5,12 @@ from dataclasses import replace
 from pathlib import Path
 from random import Random
 from unittest import TestCase
+from unittest.mock import patch
 
 from world import rules
+from world.actors import content
 from world.actors.content import ACTOR_SPAWNS, ACTORS, CAPABILITIES
-from world.actors.spawn import ensure_spawn
+from world.actors.spawn import create_actor, ensure_spawn
 from world.actors.validation import ActorDefinitionError, validate_definitions
 from world.bootstrap import CATEGORY
 from world.combat_contracts import Combatant
@@ -69,6 +71,14 @@ class ActorBalanceBaselineTests(TestCase):
 
 
 class HostileActorSpawnTests(GameCommandTest):
+    def test_invalid_initial_hp_is_rejected_before_creation(self):
+        for hp in (0, 200):
+            actor = replace(ACTORS["scavenger"], defaults={"state": "alive", "combat_state": {"hp": hp}})
+            with patch.object(content, "ACTORS", {actor.id: actor}), patch("world.actors.spawn.create_object") as create:
+                with self.assertRaisesRegex(ActorDefinitionError, "초기 HP"):
+                    create_actor(actor.id, self.room1)
+                create.assert_not_called()
+
     def test_registered_hostile_spawn_preserves_identity_and_combat_state(self):
         spawn = next(spawn for spawn in ACTOR_SPAWNS.values() if spawn.actor_id == "scavenger")
         self.room1.db.zone_id = spawn.room_id

@@ -5,7 +5,8 @@ from collections.abc import Mapping
 from world.actors.catalog import CAPABILITIES, FIXED, shop_definition, trainer_definition
 from world.actors.hostile_content import HOSTILE_ACTORS, combat_view
 from world.actors.schema import ActorDefinition, ActorSpawn
-from world.actors.validation import ActorDefinitionError, validate_definitions
+from world.actors.validation import ActorDefinitionError, valid_identity, validate_definitions
+from world.dialogue_intents import SERVICE_INTENTS
 
 from .interactables import ACTIONS
 
@@ -34,6 +35,29 @@ def _npcs(interactables, issues):
                 yield identity, trainer_definition(identity, row)
         except (KeyError, TypeError) as error:
             issues.append(f"INTERACTABLES[{identity}]: NPC 형식 오류 {error}")
+
+
+def _matches_npc(actor, row, kind):
+    if not isinstance(kind, str) or kind not in SERVICE_INTENTS or kind not in ACTIONS:
+        return False
+    if ("dialogue" not in actor.capabilities or actor.profiles["dialogue"]["role"] != kind
+            or actor.name != row.get("name") or not isinstance(row.get("aliases"), (tuple, list))
+            or actor.aliases != tuple(row["aliases"]) or not isinstance(row.get("actions"), (tuple, list))
+            or tuple(row["actions"]) != ACTIONS[kind]):
+        return False
+    # Shop and trainer definitions are built directly from the linked service row.
+    if kind == "Shopkeeper":
+        return ("shop" in actor.capabilities and isinstance(row.get("shop_id"), str)
+                and actor.action_provider_id == "shop." + row["shop_id"])
+    if kind in ("TrainingManager", "SkillTrainer", "AttributeTrainer"):
+        return "training" in actor.capabilities and actor.action_provider_id.startswith(
+            ("skill.", "attribute.", "world.trainingmanager")
+        )
+    if kind in ("Doctor", "SettlementOfficer"):
+        template = FIXED["doctor" if kind == "Doctor" else "salvage_officer"]
+        return (set(template.capabilities) <= set(actor.capabilities)
+                and actor.action_provider_id == template.action_provider_id)
+    return kind in ("Commander", "Pathfinder") and actor.action_provider_id == "actor.entity"
 
 
 def _legacy(index, spawn_id):
@@ -117,9 +141,12 @@ def collect(index, packages, interactables, reserve, spawn_id):
     for path, spawn in candidates:
         if not reserve("spawn", spawn.id, path):
             continue
+        if not valid_identity(spawn.id):
+            issues.append(f"{path}: Spawn ID 형식 오류 {spawn.id!r}")
+            continue
         actor_id, zone = spawn.actor_id, spawn.room_id
         actor = index.actors.get(actor_id) if isinstance(actor_id, str) else None
-        if not actor or not isinstance(zone, str) or zone not in index.rooms:
+        if not actor or not valid_identity(zone) or zone not in index.rooms:
             issues.append(f"{path}: Spawn Actor/Room 참조 오류 {spawn}")
             continue
         facility = index.sources.get(("facility", spawn.id))
@@ -137,15 +164,11 @@ def collect(index, packages, interactables, reserve, spawn_id):
             continue
         actor = index.actors.get(identity)
         kind = row.get("typeclass")
-        if actor is None and kind not in ("Commander", "Pathfinder", "SettlementOfficer", "Doctor",
-                                           "Shopkeeper", "TrainingManager", "SkillTrainer", "AttributeTrainer"):
+        if actor is None and (not isinstance(kind, str) or kind not in SERVICE_INTENTS):
             continue
         matches = index.by_actor.get(identity, [])
         if (actor and len(matches) == 1 and matches[0].room_id == row.get("room")
-                and "dialogue" in actor.capabilities and actor.profiles["dialogue"]["role"] == kind
-                and actor.name == row.get("name") and isinstance(row.get("aliases"), (tuple, list))
-                and actor.aliases == tuple(row["aliases"]) and isinstance(row.get("actions"), (tuple, list))
-                and isinstance(kind, str) and kind in ACTIONS and tuple(row["actions"]) == ACTIONS[kind]):
+                and _matches_npc(actor, row, kind)):
             index.npc_links[identity] = matches[0].id
         else:
             origins = [index.sources["spawn", s.id] for s in matches]

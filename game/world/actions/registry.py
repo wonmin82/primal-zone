@@ -25,7 +25,6 @@ from .schema import (
     ScopeRoot,
     TargetScope,
 )
-from .synchronous import validate_handler
 
 
 class RegistryError(ValueError):
@@ -185,6 +184,8 @@ def _check_pair(a, va, b, vb, provider):
 
 
 def compile_manifest(manifest, protected_names=()):
+    from .synchronous import validate_handler
+
     tables = {name: {} for name in ("packages", "verbs", "actions", "services", "bindings", "providers")}
     owners, all_ids = {}, set()
 

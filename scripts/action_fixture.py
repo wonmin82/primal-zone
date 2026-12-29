@@ -13,7 +13,7 @@ def main():
     if len(sys.argv) == 1:
         settings_file = run / "game/server/conf/settings_smoke.py"
         with settings_file.open("a", encoding="utf-8") as stream:
-            stream.write("\nACTION_CONTENT_PACKAGES = ('world.actions.validation_content',)\n")
+            stream.write("\nACTION_CONTENT_PACKAGES += ('world.actions.validation_content',)\n")
         from smoke_setup import setup
 
         setup(json.load(sys.stdin))

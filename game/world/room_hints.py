@@ -1,8 +1,15 @@
 """방 안내의 stable 대상 참조를 현재 관찰 범위 안에서 렌더링한다."""
 
+from world.actors.content import NPC_LINKS
 from world.content import ROOMS
 
 LIMITED_GUIDANCE = "작은 흔적을 식별하기 어렵다. 광원을 사용해 주변을 살펴보자."
+
+
+def _matches(obj, identity):
+    if identity in NPC_LINKS:
+        return obj.tags.has(NPC_LINKS[identity], category="primal_actor_spawn")
+    return obj.tags.has(identity, category="primal_interactable")
 
 
 def render(context, *, objects=None, snapshot=None, action_rows=None):
@@ -29,10 +36,7 @@ def render(context, *, objects=None, snapshot=None, action_rows=None):
 
             dialogue_pool = [obj for obj in objects if supports(obj)]
             for obj in dialogue_pool:
-                if not (
-                    obj.tags.has(identity, category="primal_actor_spawn")
-                    or obj.tags.has(identity, category="primal_interactable")
-                ):
+                if not _matches(obj, identity):
                     continue
                 intent = next((item for item in intents_for(type_name(obj))
                                if item.intent_id == hint["intent"]), None)
@@ -44,8 +48,7 @@ def render(context, *, objects=None, snapshot=None, action_rows=None):
         from world.actions.presentation import provider_verbs
 
         for obj in objects:
-            if (obj.tags.has(identity, category="primal_interactable")
-                    or obj.tags.has(identity, category="primal_actor_spawn")) and action in provider_verbs(
+            if _matches(obj, identity) and action in provider_verbs(
                         context.viewer, obj, context.observed_at, verb_key=action, rows=action_rows):
                 record = snapshot.records.get(snapshot.references.get(obj.pk))
                 if command := provider_command(context.viewer, record, action, lambda target: target):

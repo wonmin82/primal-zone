@@ -67,3 +67,29 @@ class PlacementTests(TestCase):
             facilities["guide"] = dict(facilities["pathfinder"], room="probe", name=guide.name)
             facilities["guide"][key] = value
             self.assertIn("NPC 정의·배치 불일치", str(build(spawn).issues))
+
+    def test_non_npc_and_missing_service_cannot_replace_facilities(self):
+        for identity, kind, key, capabilities, provider in (
+            ("shared_container", "Container", "shared_container", ("dialogue",), "actor.entity"),
+            ("extra", "Doctor", "doctor", ("dialogue",), "world.doctor"),
+            ("extra", "Doctor", "doctor", ("dialogue", "medical"), "actor.entity"),
+        ):
+            with self.subTest(kind=kind, provider=provider):
+                row = INTERACTABLES[key]
+                actor = replace(REGISTRY.actors["pathfinder"], id=identity, name=row["name"],
+                                aliases=row["aliases"], profiles={"dialogue": {"role": kind}},
+                                capabilities=capabilities, action_provider_id=provider)
+                spawn = ActorSpawn(identity, identity, row["room"])
+                result = inspect(spawn, actors=(actor,), facilities={**INTERACTABLES, identity: row})
+                self.assertNotIn(identity, result.npc_links)
+                self.assertIn(f"INTERACTABLES[{identity}]", str(result.issues))
+
+    def test_probe_hp_is_checked_against_the_selected_profile(self):
+        for hp in (0, 200, True, 24):
+            actor = replace(PROBE.actors[0], defaults={"state": "alive", "combat_state": {"hp": hp}})
+            probe = replace(PROBE, actors=(actor,))
+            result = register((*DECLARATIONS, probe), INTERACTABLES, ITEMS, SHOP_CATALOGS, DOORS)
+            if hp == 24:
+                result.require_valid()
+            else:
+                self.assertTrue(any("actors[0]" in s and "초기 HP" in s for s in result.issues))
