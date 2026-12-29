@@ -50,9 +50,14 @@ def _matches_npc(actor, row, kind):
         return ("shop" in actor.capabilities and isinstance(row.get("shop_id"), str)
                 and actor.action_provider_id == "shop." + row["shop_id"])
     if kind in ("TrainingManager", "SkillTrainer", "AttributeTrainer"):
-        return "training" in actor.capabilities and actor.action_provider_id.startswith(
-            ("skill.", "attribute.", "world.trainingmanager")
-        )
+        if "training" not in actor.capabilities:
+            return False
+        fields = {"skill_id", "attribute_id"}.intersection(row)
+        if kind == "TrainingManager":
+            return not fields and actor.action_provider_id == "world.trainingmanager"
+        field, prefix = ("skill_id", "skill.") if kind == "SkillTrainer" else ("attribute_id", "attribute.")
+        return (fields == {field} and isinstance(row[field], str)
+                and actor.action_provider_id == prefix + row[field])
     if kind in ("Doctor", "SettlementOfficer"):
         template = FIXED["doctor" if kind == "Doctor" else "salvage_officer"]
         return (set(template.capabilities) <= set(actor.capabilities)

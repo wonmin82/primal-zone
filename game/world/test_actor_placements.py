@@ -93,3 +93,17 @@ class PlacementTests(TestCase):
                 result.require_valid()
             else:
                 self.assertTrue(any("actors[0]" in s and "초기 HP" in s for s in result.issues))
+
+    def test_trainer_role_must_match_its_provider(self):
+        for identity, field, value in (
+            ("instructor", "skill_id", "attack"),
+            ("instructor", "attribute_id", "wisdom"),
+            ("trainer_strength", "skill_id", "attack"),
+            ("trainer_heavy", "attribute_id", "strength"),
+        ):
+            with self.subTest(identity=identity, field=field):
+                facilities = deepcopy(INTERACTABLES)
+                facilities[identity][field] = value
+                result = inspect(facilities=facilities)
+                self.assertNotIn(identity, result.npc_links)
+                self.assertIn(f"INTERACTABLES[{identity}]", str(result.issues))
