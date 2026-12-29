@@ -6,12 +6,75 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import action_e2e  # noqa: E402
 from smoke_harness import Harness, bind_database, smoke_environment  # noqa: E402
+
+
+class GuardCombatTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from trial_solo import Expedition
+
+        self.player = Mock(state=dict(zone="trial_chamber", hp=54, max_hp=100, mental=12, max_mental=20,
+                                      xp=1705, credits=323, inventory=[{"id": "bandage", "count": 14}],
+                                      heavy_ready=True, combat_target=None))
+        self.trip = Expedition(Mock(players=[self.player, Mock()]))
+        self.events = []
+
+    async def test_low_health_recovers_at_bed_before_copies(self):
+        async def act(command, ready):
+            self.events.append(command)
+            if command == "귀환":
+                self.player.state.update(zone="support_roof")
+            else:
+                self.assertEqual((command, self.player.state["zone"]), ("침대 휴식", "recovery_room"))
+                self.player.state.update(hp=100, mental=20)
+            self.assertTrue(ready(self.player.state))
+
+        async def travel(player, room):
+            player.state.update(zone=room)
+
+        self.player.act = act
+        with (patch("trial_solo.travel_to", side_effect=travel), patch("smoke_closeout.travel_to", side_effect=travel),
+              patch.object(self.trip, "floor", new_callable=AsyncMock)):
+            await self.trip.prepare_trial()
+        self.assertEqual(self.events, ["귀환", "침대 휴식", "귀환"])
+        self.assertEqual(self.player.state["zone"], "dock")
+
+    async def test_guard_rejects_any_incomplete_recovery_before_attack(self):
+        for hp in (1, 54, 55, 99):
+            self.player.state.update(hp=hp)
+            with self.subTest(hp=hp), self.assertRaises(AssertionError):
+                await self.trip.attack_guard()
+        self.player.act.assert_not_called()
+
+    async def test_guard_sends_one_basic_attack_without_spending_stock(self):
+        async def act(command, ready):
+            self.events.append(command)
+            self.player.state = dict(self.player.state, combat_target={"id": 113})
+            self.assertTrue(ready(self.player.state))
+
+        async def wait(ready, timeout):
+            self.assertEqual(timeout, self.trip.scenario.timeouts.combat)
+            self.assertFalse(ready(self.player.state))
+            self.player.state = dict(self.player.state, hp=53, combat_target=None, xp=1727,
+                                     inventory=[{"id": "bandage", "count": remaining}])
+            self.assertTrue(ready(self.player.state))
+
+        self.player.act = act
+        self.player.until = wait
+        for remaining in (14, 13):
+            self.player.state.update(hp=100, xp=1705)
+            self.events.clear()
+            if remaining == 14:
+                self.assertEqual(await self.trip.attack_guard(), 100)
+            else:
+                with self.assertRaises(AssertionError):
+                    await self.trip.attack_guard()
+            self.assertEqual(self.events, ["경비룡 공격"])
 
 
 class OwnedDatabaseTests(unittest.TestCase):
@@ -44,7 +107,6 @@ class OwnedDatabaseTests(unittest.TestCase):
 
     def test_interactive_requires_last_attempt_to_pass(self):
         import asyncio
-        from unittest.mock import AsyncMock
 
         import trial_solo
 
@@ -63,7 +125,6 @@ class OwnedDatabaseTests(unittest.TestCase):
 
     def test_interactive_rejects_different_revisions(self):
         import asyncio
-        from unittest.mock import AsyncMock
 
         import trial_solo
 
@@ -120,7 +181,6 @@ with termination_guard():
 
     def test_jungle_route_uses_emergency_light_if_needed(self):
         import asyncio
-        from unittest.mock import AsyncMock
 
         import trial_solo
 

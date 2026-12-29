@@ -110,6 +110,35 @@ class Expedition(FreshCloseout):
         await self.rest_if_needed()
         await self.dock(p)
 
+    async def prepare_trial(self):
+        p = self.first
+
+        def resources():
+            return count_item(p.state, "bandage"), p.state["xp"], p.state["credits"]
+
+        before = resources()
+        hp = p.state["hp"]
+        await self.rest()
+        assert p.state["hp"] == p.state["max_hp"] > 0
+        assert p.state["mental"] == p.state["max_mental"]
+        assert resources() == before
+        self.scenario.report("trial-rest", (hp, p.state["hp"], before))
+
+    async def attack_guard(self):
+        # Match the browser's one attack request and wait for automatic rounds.
+        p = self.first
+        state = p.state
+        hp = state["hp"]
+        assert hp == state["max_hp"] > 0 and state["combat_target"] is None
+        stock = count_item(state, "bandage")
+        await p.act("경비룡 공격", lambda s: s["combat_target"] is not None)
+        await p.until(lambda s: s["combat_target"] is None, self.scenario.timeouts.combat)
+        assert p.state["zone"] == "trial_chamber" and p.state["hp"] > 0
+        assert p.state["xp"] == state["xp"] + 22 and p.state["credits"] == state["credits"]
+        assert count_item(p.state, "bandage") == stock
+        self.scenario.report("guard", (hp, p.state["hp"], stock, count_item(p.state, "bandage")))
+        return hp
+
     async def supplies(self):
         p = self.first
         await p.act("귀환", lambda s: s["zone"] == "support_roof")
@@ -240,6 +269,7 @@ class Expedition(FreshCloseout):
         await logout(self.second)
         await self.tower()
         await self.jungle()
+        await self.prepare_trial()
         await logout(self.first)
         result = (await self.read())["players"]
         assert result[OTHER] == initial["players"][OTHER]
@@ -294,9 +324,9 @@ class Expedition(FreshCloseout):
         assert {e["label"]: e["id"] for e in p.state["enemies"]} == pair
         await route(p, (("동", "trial_chamber"),))
         assert [e["id"] for e in p.state["enemies"]] == [guard]
-        await self.kill("경비룡")
+        attack_hp = await self.attack_guard()
         combat = (await self.read())["players"][HERO]
-        assert (combat["xp"], combat["credits"]) == (hero["xp"] + 22, hero["credits"])
+        assert assets(combat) == (hero["xp"] + 22, hero["credits"], assets(hero)[2])
         await p.act("시체에서 모두 가져", lambda s: s["credits"] == hero["credits"] + 8)
         loot = (await self.read())["players"][HERO]
         assert assets(loot) == (combat["xp"], combat["credits"] + 8, assets(combat)[2])
@@ -351,7 +381,7 @@ class Expedition(FreshCloseout):
         self.scenario.report("T03", (after["world"], len(after["objects"]), len(after["numbers"]), pair))
         self.scenario.harness.evidence = dict(
             account=hero["account"], hero=hero["id"], witness=original[OTHER]["id"], guide=guide,
-            start=balance(hero), combat=balance(combat), loot=balance(loot), before=balance(before),
+            attackHP=attack_hp, start=balance(hero), combat=balance(combat), loot=balance(loot), before=balance(before),
             after=balance(saved), final=balance(final["players"][HERO]))
 
 

@@ -267,16 +267,39 @@ test('TEST-' + scenario + ' 시험 임무 실제 버튼과 보고 재요청', as
   p = await arrive(actors, '경비룡', evidence.lights);
   await move(p, '동', 'trial_gallery');
   await move(p, '동', 'trial_chamber');
-  stage('경비룡');
+  expect(p.state.hp).toBeGreaterThan(0);
+  expect(p.state.hp).toBe(p.state.max_hp);
+  expect(p.state.combat_target).toBeNull();
+  stage('경비룡', { attackHP: p.state.hp });
   expect(p.state.enemies.map(e => e.enemy_id)).toEqual(['trial_guard']);
+  await p.page.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    const actions = [];
+    window.endCombatProbe = () => {
+      WebSocket.prototype.send = send;
+      return actions;
+    };
+    WebSocket.prototype.send = function(data) {
+      const [kind, args] = JSON.parse(data);
+      if (kind === 'pz_action') actions.push(args[0].action_id);
+      else if (kind === 'text' && args[0] !== 'idle') actions.push('text');
+      return send.call(this, data);
+    };
+  });
   await clickTarget(action(p, /경비룡.*사냥/), 'global.attack', guard);
   await hint(p, '보고');
+  const attacks = await p.page.evaluate(() => window.endCombatProbe());
+  expect(attacks).toEqual(['global.attack']);
+  expect(p.state.zone).toBe('trial_chamber');
+  expect(p.state.hp).toBeGreaterThan(0);
+  expect(p.state.combat_target).toBeNull();
   const defeated = checkpoint(actors);
+  expect(defeated.items).toEqual(inspected.items);
   expect(defeated.trial).toEqual({ ...inspected.trial, boss_defeated: true });
   expect(defeated.xp - inspected.xp).toBe(22);
   expect(defeated.credits).toBe(inspected.credits);
   expect(defeated.other).toEqual(initial.other);
-  stage('전리품', { start: balance(inspected), combat: balance(defeated) });
+  stage('전리품', { attacks, start: balance(inspected), combat: balance(defeated) });
   const loot = action(p, /전리품 회수/);
   await loot.click();
   await expect(loot).toHaveCount(0);

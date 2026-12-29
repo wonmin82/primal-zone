@@ -37,7 +37,7 @@ async def run_web(harness, *, lost=False):
             raise RuntimeError("시험 브라우저 결과 불일치")
         print(scenario, evidence, flush=True)
         return {key: evidence[key] for key in (
-            "account", "hero", "witness", "guide", "start", "combat", "loot", "before", "after", "final",
+            "account", "hero", "witness", "guide", "attackHP", "start", "combat", "loot", "before", "after", "final",
         )}
     finally:
         harness.stop()
