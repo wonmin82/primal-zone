@@ -111,11 +111,11 @@ def register(declarations, interactables, items, shops, doors):
     issues.extend(elevator_errors(index.rooms, index.regions))
     issues.extend(service_errors(interactables, index.rooms, shops))
     issues.extend(room_reference_errors(index.rooms, interactables, items, FACILITIES))
-    issues.extend(acquisition.errors(items, shops, index.loot))
+    issues.extend(acquisition.errors(items, shops, index.loot, index.quests))
     issues.extend(shop_errors(shops, items))
     issues.extend(door_errors(doors, index.rooms, items, interactables))
     issues.extend(quest_errors(index.quests, index.rooms, index.enemies, interactables,
-                               registry=index, fixed=index.fixed))
+                               registry=index, fixed=index.fixed, items=items))
     issues.extend(drop_errors(index.enemies, index.loot, items))
     issues.extend(progression_errors(index.quests, shops, items, interactables))
     issues.extend(selection.errors(index, interactables, items, doors))

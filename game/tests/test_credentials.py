@@ -16,6 +16,16 @@ from tests.phase5_fixture import Phase5Test
 
 
 class CredentialTests(Phase5Test):
+    def test_existing_quest_bindings_match_report_declarations(self):
+        from world.content import INTERACTABLES, QUESTS
+        from world.npc_dialogue import QUEST_NPCS
+
+        for role, (quest, credential, _) in QUEST_NPCS.items():
+            data = QUESTS[quest]
+            self.assertEqual(INTERACTABLES[data["steps"][0][1]]["typeclass"], role)
+            self.assertEqual(data["rewards"]["credential"], credential)
+            self.assertEqual(credentials.CREDENTIAL_QUESTS[credential], quest)
+
     def prepare(self, quest):
         def ready(profile):
             profile["quests"]["radio_tower"].update(started=True, generator_fixed=True, boss_defeated=True)

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from ..item_mapping import BOSS_REWARDS, FIXED_DISCOVERY_REWARDS, STARTER_EQUIPMENT
+from ..item_mapping import FIXED_DISCOVERY_REWARDS, STARTER_EQUIPMENT
 from .drops import PROGRESSION_ITEMS
 
 FIXED = {identity: source for source, identity in FIXED_DISCOVERY_REWARDS.items()}
@@ -37,7 +37,7 @@ def _possible_drops(data):
         yield data["trophy"]
 
 
-def matrix(items, shops, loot):
+def matrix(items, shops, loot, quests):
     result = {identity: [] for identity in items}
 
     def add(identity, source):
@@ -52,8 +52,14 @@ def matrix(items, shops, loot):
     for identity, source in FIXED.items():
         add(identity, source)
     add("generator_repair_part", "migration:generator_unfixed")
-    for quest, identity in BOSS_REWARDS.items():
-        add(identity, quest + ":final_report")
+    for quest, data in quests.items():
+        rewards = data.get("rewards") if isinstance(data, Mapping) else None
+        if isinstance(rewards, Mapping):
+            add(rewards.get("equipment"), quest + ":final_report")
+            add(rewards.get("credential"), quest + ":final_report")
+            if isinstance(rewards.get("items"), Mapping):
+                for identity in rewards["items"]:
+                    add(identity, quest + ":final_report")
     for enemy, data in loot.items():
         if isinstance(data, Mapping):
             for identity in _possible_drops(data):
@@ -61,13 +67,13 @@ def matrix(items, shops, loot):
     return result
 
 
-def errors(items, shops, loot):
-    paths = matrix(items, shops, loot)
+def errors(items, shops, loot, quests):
+    paths = matrix(items, shops, loot, quests)
     for identity, item in items.items():
         if not isinstance(item, Mapping):
             yield f"{identity}: 품목 형식 오류로 획득 경로 검사 생략"
             continue
-        if item.get("tier") in (0, 1, 2) and identity not in BOSS_REWARDS.values() and not paths[identity]:
+        if item.get("tier") in (0, 1, 2) and not paths[identity]:
             yield f"{identity}: 획득 경로가 없습니다."
         if item.get("field_only") and any(identity in catalog for _, catalog in _purchases(shops)):
             yield f"{identity}: field-only 아이템이 구매 목록에 있습니다."

@@ -3,6 +3,8 @@
 OUTPOST = {
     "radio_tower": {
         "name": "통신탑 복구",
+        "rewards": {"xp": 100, "credits": 100, "items": {"bandage": 3},
+                    "equipment": "ridge_predator_mark", "credential": "outpost_supply_pass"},
         "visible_from_start": True,
         "steps": (
             ("started", "commander", "npc", "에게 임무 수령"),
@@ -25,6 +27,8 @@ OUTPOST = {
 JUNGLE = {
     "deep_jungle": {
         "name": "깊은 밀림 조사",
+        "rewards": {"xp": 120, "credits": 120, "items": {"bandage": 3},
+                    "equipment": "predator_scale_charm", "credential": "special_supply_pass"},
         "requires": ("radio_tower", "claimed"),
         "steps": (
             ("started", "pathfinder", "npc", "에게 탐사 의뢰"),
