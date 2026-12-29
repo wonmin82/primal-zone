@@ -116,14 +116,18 @@ def _gate_errors(zone, requirement, flags):
     return issues
 
 
-def quest_errors(quests, rooms, enemies, interactables):
+def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=None):
     issues, flags, requires = [], {}, {}
     spawns, targets = defaultdict(list), defaultdict(list)
-    for zone, room in rooms.items():
-        if isinstance(room, Mapping) and isinstance(room.get("enemies"), (tuple, list)):
-            for enemy in room["enemies"]:
-                if _text(enemy):
-                    spawns[enemy].append(zone)
+    if registry is not None:
+        for spawn in registry.spawns.values():
+            spawns[spawn.actor_id].append((spawn.room_id, registry.sources["spawn", spawn.id]))
+    else:
+        for zone, room in rooms.items():
+            if isinstance(room, Mapping) and isinstance(room.get("enemies"), (tuple, list)):
+                for enemy in room["enemies"]:
+                    if _text(enemy):
+                        spawns[enemy].append(zone)
 
     for identity in LEGACY_BINDINGS:
         if identity not in quests:
@@ -141,6 +145,13 @@ def quest_errors(quests, rooms, enemies, interactables):
         issues.extend(_legacy_errors(identity, steps, interactables))
         flags[identity] = {flag for _, flag, _, _ in steps}
         for source, flag, target, role in steps:
+            if registry is not None:
+                if fixed is not None and role in ("hostile", "npc"):
+                    fixed.add(target)
+                if role == "npc" and target not in registry.npc_links:
+                    issues.append(f"{source}: {target} 담당 NPC 관리 배치 불일치 {spawns[target]}")
+                if role == "object" and target in registry.npc_links:
+                    issues.append(f"{source}: {target} 조사 시설과 NPC 중복")
             if role == "hostile":
                 targets[target].append(identity)
                 enemy = enemies.get(target)

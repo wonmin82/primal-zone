@@ -6,7 +6,7 @@ from functools import lru_cache
 from itertools import combinations
 from types import MappingProxyType
 
-from world.targets import normalized
+from world.selection_numbers.keys import normalized
 
 from .regex_overlap import (
     ALL_PREFIX,

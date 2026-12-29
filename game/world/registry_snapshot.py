@@ -12,8 +12,8 @@ def snapshot():
     from world.map_metadata import catalog
     from world.quests import QUESTS
 
-    spawns = [(content.spawn_id_for(zone, enemy), zone, enemy)
-              for zone, room in content.ROOMS.items() for enemy in room["enemies"]]
+    spawns = [(s.id, s.room_id, s.actor_id) for s in content.REGISTRY.spawns.values()
+              if s.actor_id in content.ENEMIES]
     data = {key: getattr(content, key) for key in (
         "REGIONS", "ROOMS", "ROOM_REGION", "REGION_ENEMIES", "ENEMIES", "ITEMS", "SHOP_CATALOGS",
     )}

@@ -6,6 +6,7 @@ from world import text as ft
 from world.content import ITEMS
 from world.content.economy import CURRENCY
 from world.currency import format_currency
+from world.selection_numbers import keys
 
 
 def normalize_entry(entry):
@@ -41,7 +42,7 @@ def currency_payouts(entry, amount, caller_id, now):
 
 
 def asset_name(entry):
-    return CURRENCY["name"] if entry["kind"] == "currency" else ITEMS[entry["id"]]["name"]
+    return keys.asset_name(entry, ITEMS, CURRENCY)
 
 
 def asset_text(entry):

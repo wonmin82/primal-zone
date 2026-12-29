@@ -11,6 +11,7 @@ from world.content import (
     LOOT,
     REGION_ENEMIES,
     REGIONS,
+    REGISTRY,
     ROOM_REGION,
     ROOMS,
     SHOP_CATALOGS,
@@ -112,7 +113,7 @@ def errors(interactables):
     issues.extend(final_errors(include_drops=False))
     issues.extend(drop_errors(ENEMIES, LOOT, ITEMS))
     issues.extend(progression_errors(QUESTS, SHOP_CATALOGS, ITEMS, interactables))
-    issues.extend(quest_errors(QUESTS, ROOMS, ENEMIES, interactables))
+    issues.extend(quest_errors(QUESTS, ROOMS, ENEMIES, interactables, registry=REGISTRY))
     issues.extend(service_errors(interactables, ROOMS, SHOP_CATALOGS))
     issues.extend(room_reference_errors(ROOMS, interactables, ITEMS, FACILITIES))
     if type(SALVAGE_CREDIT_RATE) is not int or SALVAGE_CREDIT_RATE <= 0:

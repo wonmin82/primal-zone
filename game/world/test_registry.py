@@ -32,7 +32,7 @@ class RegistryTests(TestCase):
 
     def test_literals(self):
         root = Path(__file__).parent
-        files = [root / "actors" / "hostile_content.py", root / "actors" / "content.py"]
+        files = [root / "actors" / "hostile_content.py", root / "actors" / "content.py", root / "actors" / "catalog.py"]
         files.extend(sorted((root / "content").rglob("*.py")))
         for path in files:
             self.assertEqual(literal_errors(path.read_text(encoding="utf-8"), str(path)), [])

@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+from world.actors.schema import ActorDefinition, ActorSpawn
+
 
 @dataclass(frozen=True)
 class Link:
@@ -20,6 +22,8 @@ class Region:
     quests: dict = field(default_factory=dict)
     loot: dict = field(default_factory=dict)
     links: tuple[Link, ...] = ()
+    actors: tuple[ActorDefinition, ...] = ()
+    spawns: tuple[ActorSpawn, ...] = ()
 
 
 @dataclass
@@ -31,6 +35,12 @@ class Registry:
     enemies: dict = field(default_factory=dict)
     quests: dict = field(default_factory=dict)
     loot: dict = field(default_factory=dict)
+    actors: dict[str, ActorDefinition] = field(default_factory=dict)
+    spawns: dict[str, ActorSpawn] = field(default_factory=dict)
+    by_room: dict = field(default_factory=dict)
+    by_actor: dict = field(default_factory=dict)
+    npc_links: dict[str, str] = field(default_factory=dict)
+    fixed: set[str] = field(default_factory=set)
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     issues: list[str] = field(default_factory=list)
 

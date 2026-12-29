@@ -19,7 +19,7 @@ def inspect_process(probe):
     loaded_regions = selected_regions()
     from world.actors.content import ACTOR_SPAWNS, ACTORS, CAPABILITIES
     from world.actors.validation import validate_definitions
-    from world.content import REGIONS, ROOMS
+    from world.content import ENEMIES, LOOT, REGIONS, ROOMS
     from world.map_metadata import catalog
     from world.quests import QUESTS
 
@@ -60,6 +60,10 @@ def inspect_process(probe):
         "sheets": list(sheets),
         "quests": list(QUESTS),
         "spawns": list(ACTOR_SPAWNS),
+        "actors": list(ACTORS),
+        "enemies": list(ENEMIES),
+        "loot": list(LOOT),
+        "hostiles": {key: s.actor_id for key, s in ACTOR_SPAWNS.items() if s.actor_id in ENEMIES},
         "packages": settings.ACTION_CONTENT_PACKAGES,
         "actions": sorted(index.actions),
         "bindings": sorted(index.bindings),
@@ -89,7 +93,13 @@ class RegistryProcessTests(TestCase):
         self.assertEqual(first["regions"], ["headquarters", "outpost", "deep_jungle"])
         self.assertEqual(probe["regions"], [*first["regions"], "probe"])
         self.assertNotIn("probe:scavenger", first["spawns"])
-        self.assertEqual(probe["spawns"], [*first["spawns"], "probe:scavenger"])
+        self.assertEqual(probe["spawns"], [*first["spawns"], "probe:scavenger", "probe:second", "probe:new"])
+        for field in ("actors", "enemies", "loot"):
+            self.assertNotIn("probe_enemy", first[field])
+            self.assertEqual(probe[field], [*first[field], "probe_enemy"])
+        self.assertEqual((len(first["enemies"]), len(first["hostiles"])), (8, 15))
+        self.assertEqual((len(probe["enemies"]), len(probe["hostiles"])), (9, 18))
+        self.assertEqual(probe["hostiles"]["probe:new"], "probe_enemy")
         self.assertNotIn("probe", first["sheets"])
         self.assertCountEqual(probe["sheets"], [*first["sheets"], "probe"])
         for key in ("quests", "packages", "actions", "bindings"):

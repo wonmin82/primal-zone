@@ -1,10 +1,20 @@
 """별도 프로세스의 등록·캐시 격리 검사에만 쓰는 단일 방."""
 
+from dataclasses import replace
+
+from world.actors.hostile_content import HOSTILE_ACTORS
+from world.actors.schema import ActorSpawn
+
 from .schema import Region
 
 PROBE = Region(
     "probe", "probe",
     {"name": "등록 검사", "weather_zone": "island", "recommended_level": (1, 1), "entry": "probe"},
-    {"probe": {"name": "검사실", "desc": "등록을 확인하는 방이다.", "enemies": ["scavenger"],
+    {"probe": {"name": "검사실", "desc": "등록을 확인하는 방이다.", "enemies": [],
                "exits": {}, "exposure": "outdoor", "light_profile": "natural"}},
+    actors=(replace(HOSTILE_ACTORS["scavenger"], id="probe_enemy", name="검사룡"),),
+    loot={"probe_enemy": {"resource": (1, (("water", 1),)), "special": ()}},
+    spawns=(ActorSpawn("probe:scavenger", "scavenger", "probe"),
+            ActorSpawn("probe:second", "scavenger", "probe"),
+            ActorSpawn("probe:new", "probe_enemy", "probe")),
 )

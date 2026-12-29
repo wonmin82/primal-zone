@@ -7,6 +7,7 @@ from itertools import combinations
 from world.actions.registry import RegistryError, _arguments, _check_pair, validate_argument
 from world.actions.schema import ArgumentDefinition
 from world.attack_phrase_validation import is_attack_verb, is_instrument
+from world.selection_numbers.keys import normalized
 
 from .schema import (
     ActorDefinition,
@@ -112,7 +113,7 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
         require(_identity(actor.action_provider_id), "Actor Provider ID 오류")
         require(isinstance(actor.profiles, Mapping) and isinstance(actor.defaults, Mapping),
                 "Actor Profile과 초기 상태는 Mapping이어야 합니다.")
-        require(len(set(actor.capabilities)) == len(actor.capabilities)
+        require(all(_identity(c) for c in actor.capabilities) and len(set(actor.capabilities)) == len(actor.capabilities)
                 and set(actor.capabilities) <= descriptors.keys(), "Capability 중복/미존재 참조")
         _combat_narration(actor)
         require("duel" not in actor.capabilities or "combat" in actor.capabilities,
@@ -172,7 +173,7 @@ def validate_definitions(definitions, capabilities, spawns=(), *, index=None, ro
         require(spawn.actor_id in actors and _identity(spawn.room_id), "Spawn Actor/Room 참조 오류")
         if room_ids is not None:
             require(spawn.room_id in room_ids, "Spawn 미존재 Room")
-        key = (spawn.room_id, actors[spawn.actor_id].name.casefold())
+        key = (spawn.room_id, normalized(actors[spawn.actor_id].name))
         require(key not in scope_names or scope_names[key] == spawn.actor_id, "같은 장소의 Actor 선택 이름 모호성")
         scope_names[key] = spawn.actor_id
     return actors

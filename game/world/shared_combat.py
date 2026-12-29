@@ -665,11 +665,15 @@ def start_combat(player, enemy_id):
 
     reconcile_room(player.location)
 
-    enemies = room_enemies(player.location)
-    enemy = enemy_id if enemy_id in enemies else next(
-        (obj for obj in enemies if obj.combat_definition_id == enemy_id), None
-    )
-    if not enemy:
+    enemies = room_enemies(player.location, alive_only=False)
+    if isinstance(enemy_id, str):
+        matches = [obj for obj in enemies if obj.combat_definition_id == enemy_id]
+        if len(matches) > 1:
+            raise rules.RuleError("같은 종류의 적이 여럿입니다. 번호로 지정하세요.")
+        enemy = matches[0] if matches else None
+    else:
+        enemy = enemy_id if enemy_id in enemies else None
+    if not enemy or not enemy.shared_combat_active:
         raise rules.RuleError("이곳에는 공격할 수 있는 상대가 없습니다.")
     engage(enemy, player)
     message = ft.text(

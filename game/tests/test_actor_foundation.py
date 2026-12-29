@@ -85,6 +85,15 @@ def action_index():
 
 
 class ActorCompositionTests(TestCase):
+    def test_registered_spawns_check_real_bindings_before_creation(self):
+        from world.actors.spawn import ensure_registered_spawns
+        from world.content import ROOMS
+
+        broken = replace(content.CAPABILITIES["medical"], binding_ids=("missing.binding",))
+        with patch.object(content, "CAPABILITIES", {**content.CAPABILITIES, "medical": broken}), \
+                self.assertRaisesRegex(ActorDefinitionError, "ActionBinding"):
+            ensure_registered_spawns(ROOMS)
+
     def test_sparse_profiles_and_nested_settings_are_immutable(self):
         definition, capabilities = fixture()
         validate_definitions({definition.id: definition}, capabilities, index=action_index())

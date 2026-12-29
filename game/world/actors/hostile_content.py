@@ -192,11 +192,15 @@ def enemy_view(identities):
             raise ValueError(f"enemy_view[{i}]: {identity} 중복 (enemy_view[{positions[identity]}])")
         positions[identity] = i
         actor = HOSTILE_ACTORS[identity]
-        presentation = actor.presentation
-        row = dict(actor.profiles["combat"], name=actor.name,
-                   description=presentation.description, presence=presentation.presence,
-                   distant_presence=presentation.distant_presence)
-        if presentation.detectability != "normal":
-            row["detectability"] = presentation.detectability
-        output[identity] = row
+        output[identity] = combat_view(actor)
     return output
+
+
+def combat_view(actor):
+    presentation = actor.presentation
+    row = dict(actor.profiles["combat"], name=actor.name,
+               description=presentation.description, presence=presentation.presence,
+               distant_presence=presentation.distant_presence)
+    if presentation.detectability != "normal":
+        row["detectability"] = presentation.detectability
+    return row

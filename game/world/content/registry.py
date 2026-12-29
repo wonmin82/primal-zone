@@ -12,6 +12,7 @@ def spawn_id(room, zone, enemy):
 def assemble(declarations, interactables):
     result = Registry()
     links = []
+    packages = []
 
     def reserve(kind, identity, source):
         if not isinstance(identity, str) or not identity.strip() or identity.strip() != identity:
@@ -23,9 +24,6 @@ def assemble(declarations, interactables):
         result.sources[kind, identity] = source
         return True
 
-    for identity in interactables:
-        reserve("spawn", identity, f"interactables.INTERACTABLES[{identity}]")
-
     for position, region in enumerate(declarations):
         if not isinstance(region, Region) or not isinstance(region.source, str) or not region.source.strip():
             result.issues.append(f"regions[{position}]: 지역 원본 형식 오류, 하위 검사 생략")
@@ -36,6 +34,7 @@ def assemble(declarations, interactables):
         if not isinstance(region.metadata, dict) or not isinstance(region.rooms, dict):
             result.issues.append(f"{source}: 지역 또는 방 목록 형식 오류, 소속 검사 생략")
             continue
+        packages.append((source, region))
         metadata = dict(region.metadata, rooms=tuple(region.rooms))
         if "map" in metadata:
             metadata["map"] = metadata.pop("map")  # 기존 공개 순서는 rooms 다음 map이다.
@@ -65,11 +64,6 @@ def assemble(declarations, interactables):
         for i, link in enumerate(region.links):
             links.append((f"{source}.links[{i}]", link))
 
-    for identity in interactables:
-        path = f"interactables.INTERACTABLES[{identity}]"
-        if identity in result.enemies:
-            result.issues.append(f"{path}: 적 정의와 ID 중복 ({result.sources['enemy', identity]})")
-
     for path, link in links:
         if not isinstance(link, Link) or not all(isinstance(x, str) for x in (
             link.origin, link.destination, link.direction
@@ -94,14 +88,17 @@ def assemble(declarations, interactables):
             result.rooms[zone] = dict(room, exits={**room["exits"], direction: target})
             result.sources["exit", f"{zone}:{direction}"] = path
 
-    result.issues.extend(room_errors(result, reserve, spawn_id))
+    from .placements import collect
+
+    result.issues.extend(room_errors(result))
+    collect(result, packages, interactables, reserve, spawn_id)
     return result
 
 
 def register(declarations, interactables, items, shops, doors):
     """전체 구성을 검증한다. 검사 도중 다른 원본의 독립 오류도 계속 수집한다."""
     from .facilities import FACILITIES
-    from .validation import acquisition
+    from .validation import acquisition, selection
     from .validation.drops import drop_errors, progression_errors
     from .validation.headquarters import elevator_errors, headquarters_errors
     from .validation.policies import door_errors, shop_errors
@@ -117,7 +114,9 @@ def register(declarations, interactables, items, shops, doors):
     issues.extend(acquisition.errors(items, shops, index.loot))
     issues.extend(shop_errors(shops, items))
     issues.extend(door_errors(doors, index.rooms, items, interactables))
-    issues.extend(quest_errors(index.quests, index.rooms, index.enemies, interactables))
+    issues.extend(quest_errors(index.quests, index.rooms, index.enemies, interactables,
+                               registry=index, fixed=index.fixed))
     issues.extend(drop_errors(index.enemies, index.loot, items))
     issues.extend(progression_errors(index.quests, shops, items, interactables))
+    issues.extend(selection.errors(index, interactables, items, doors))
     return index
