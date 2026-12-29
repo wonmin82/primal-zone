@@ -19,6 +19,25 @@ from tests.base import WorldCommandTest
 
 
 class MinimapTests(WorldCommandTest):
+    def test_locked_traversal_still_refreshes_public_door_overlay(self):
+        from world.door_entities.models import Door
+
+        self.char1.location = self.rooms["hq_concourse"]
+        door = Door.objects.get(door_id="hq_admin_door")
+        door.exit_a.locks.add("traverse:false()")
+
+        def revision():
+            with patch.object(self.char1, "msg") as output:
+                self.char1.push_state(observed_at=100)
+            state = output.call_args.kwargs["pz_state"][0][0]
+            row = next(e for e in state["exit_details"] if e["name"] == "동")
+            self.assertFalse(row["can_move"])
+            return state["minimap_revision"]
+
+        locked = revision()
+        Door.objects.filter(pk=door.pk).update(state="OPEN", auto_close_at=160)
+        self.assertNotEqual(locked, revision())
+
     character_typeclass = Explorer
 
     def setUp(self):

@@ -326,11 +326,13 @@ class Explorer(DistantPresenceMixin, DefaultCharacter):
         inventory = eq.inventory_rows(profile)
         instructor = instructor_for(self, observed_at=observed_at)
         from world.exit_presentation import exit_entries
+        from world.map_projection import visible_visits
 
         sessions = self.sessions.all()
         web = [session for session in sessions if session.protocol_key in WEB_PROTOCOLS]
         map_doors = [] if web else None
         exits = exit_entries(self, observed_at=observed_at, map_doors=map_doors)
+        visits = visible_visits(self, profile["visited"])
         payload = {
             "growth": rules.growth_state(profile),
             "max_level": rules.MAX_LEVEL,
@@ -363,7 +365,7 @@ class Explorer(DistantPresenceMixin, DefaultCharacter):
             "heavy_ready": observed_at >= profile["heavy_ready_at"],
             "queued_action": profile["queued_action"],
             "quest": self.quest_text(profile),
-            "visited": [ROOMS[key]["name"] for key in profile["visited"] if key in ROOMS],
+            "visited": [ROOMS[key]["name"] for key in profile["visited"] if key in visits],
         }
         if not web:
             self.msg(pz_state=([payload], {}))

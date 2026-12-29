@@ -128,12 +128,13 @@ def _prerequisite_errors(requires, flags):
     return issues
 
 
-def _gate_errors(path, requirement, flags):
+def _gate_errors(path, requirement, flags, *, allow_empty):
     if not isinstance(requirement, Mapping):
         return [f"{path}: 진입 조건 형식 오류로 참조 검사 생략"]
-    if not requirement:  # 기존 빈 사전은 진입 제한이 없는 방이다.
-        return []
-    issues = []
+    if not requirement:
+        return [] if allow_empty else [f"{path}: 지역 진입 조건을 비워 둘 수 없습니다."]
+    issues = [f"{path}/{key}: 지원하지 않는 진입 조건 필드입니다." for key in requirement
+              if key not in ("quest", "flag", "also", "message", "observe_message")]
     quest, flag = requirement.get("quest"), requirement.get("flag")
     if not _text(quest) or not _text(flag) or flag not in flags.get(quest, ()):
         issues.append(f"{path}: Gate 진행 필드 {quest}/{flag}가 없습니다.")
@@ -305,5 +306,6 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
     for kind, definitions in groups.items():
         for key, definition in definitions.items():
             if isinstance(definition, Mapping) and "requires" in definition:
-                issues.extend(_gate_errors(f"{kind}/{key}/requires", definition["requires"], flags))
+                issues.extend(_gate_errors(f"{kind}/{key}/requires", definition["requires"], flags,
+                                           allow_empty=kind == "rooms"))
     return issues

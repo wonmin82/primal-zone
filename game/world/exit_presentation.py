@@ -11,6 +11,7 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
     """나침반·조회·지도·웹이 공유하는 공개 정보. 숨긴 목적지 ID는 반환하지 않는다."""
     from world.access import Restriction, movement_block
     from world.distant_presentation import DistantViewContext
+    from world.doors import current_door_overlays
     from world.observation import can_perceive, context_for
 
     room = viewer.location if room is None else room
@@ -24,6 +25,7 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
     blocked = definition.get("blocked_exits", {})
     # 특수 출구는 콘텐츠 정의 순서, 정의 밖 사용자 출구는 실제 객체 순서를 유지한다.
     names = dict.fromkeys([*definition.get("exits", {}), *actual, *blocked])
+    overlays = current_door_overlays(context, room.db.zone_id, actual) if map_doors is not None else set()
     entries = []
     for name in ordered_directions(names):
         obj = actual.get(name)
@@ -33,8 +35,9 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
                                     reason=blocked[name], destination_name="—"))
             continue
         destination = obj.destination
-        block = movement_block(viewer, destination, obj, now=now, profile=profile,
-                               map_doors=map_doors if name in definition.get("exits", {}) else None)
+        if obj.pk in overlays and name in definition.get("exits", {}):
+            map_doors.append(name)
+        block = movement_block(viewer, destination, obj, now=now, profile=profile)
         target_data = ROOMS.get(destination.db.zone_id, {}) if destination else {}
         disclosed = False
         if destination and destination.access(viewer, "view"):

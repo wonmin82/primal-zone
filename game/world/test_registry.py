@@ -137,3 +137,33 @@ class AccessDeclarationTests(TestCase):
         issues = "\n".join(inspect(*regions).issues)
         self.assertIn("regions/deep_jungle/requires/message", issues)
         self.assertIn("rooms/jungle_gate/requires/also", issues)
+
+    def test_empty_region_and_unknown_gate_fields_fail_registration(self):
+        typo = dict(quest="deep_jungle", flag="started", alos=["gate_open"], message="test")
+        for requirement, suffix in (({}, "requires"), (typo, "requires/alos")):
+            regions = deepcopy(DECLARATIONS)
+            regions[-1].metadata["requires"] = requirement
+            regions[-1].rooms["jungle_gate"]["requires"] = typo
+            result = inspect(*regions)
+            self.assertIn("regions/deep_jungle/" + suffix, "\n".join(result.issues))
+            self.assertIn("rooms/jungle_gate/requires/alos", "\n".join(result.issues))
+        regions = deepcopy(DECLARATIONS)
+        regions[-1].rooms["jungle_gate"]["requires"] = {}
+        self.assertEqual(inspect(*regions).issues, [])
+
+    def test_region_then_acceptance_and_investigation(self):
+        from unittest.mock import patch
+
+        from world import navigation
+
+        region = dict(quest="deep_jungle", flag="claimed", message="보고 필요")
+        room = dict(quest="extra", flag="started", also=["checked"], message="수락과 조사 필요")
+        with (patch.dict(navigation.ROOM_REGION, probe="probe"),
+              patch.dict(navigation.REGIONS, probe={"requires": region}),
+              patch.dict(navigation.ROOMS, probe={"requires": room})):
+            profile = {"quests": {"deep_jungle": {}, "extra": {}}}
+            self.assertEqual(navigation.entry_block(profile, "probe"), region)
+            profile["quests"]["deep_jungle"]["claimed"] = True
+            for started, checked in ((True, False), (False, True), (False, False), (True, True)):
+                profile["quests"]["extra"].update(started=started, checked=checked)
+                self.assertEqual(navigation.entry_block(profile, "probe"), None if started and checked else room)

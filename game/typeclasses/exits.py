@@ -18,6 +18,10 @@ from .objects import ObjectParent
 
 
 class TraverseCommand(ExitCommand):
+    def get_extra_info(self, caller, **kwargs):
+        # Ambiguous commands must not disclose an unobserved destination.
+        return " (출구)"
+
     def func(self):
         from world.actions.global_actions import invoke
 

@@ -191,3 +191,31 @@ class ExitPresentationTests(WorldCommandTest):
         self.assertTrue(next(e for e in exit_entries(self.char1) if e["name"] == "위")["can_move"])
         self.char1.execute_cmd("위")
         self.assertEqual(self.char1.zone, "hq_stairs_5f")
+
+    def test_revoked_visits_are_private_until_view_returns(self):
+        target = self.rooms["hq_stairs_5f"]
+        restricted = self.rooms["outpost_equipment"]
+        self.char1.change(lambda p: p.update(visited=[restricted.db.zone_id, target.db.zone_id, self.char1.zone]))
+        before = self.char1.profile_snapshot()["visited"][:]
+        for visible in (True, False, True):
+            target.locks.add("view:all()" if visible else "view:false()")
+            with patch.object(self.char1, "msg") as output:
+                Explorer.push_state(self.char1, observed_at=100)
+            state = output.call_args.kwargs["pz_state"][0][0]
+            expected = [restricted.key, *([target.key] if visible else []), self.char1.location.key]
+            self.assertEqual(state["visited"], expected)
+            self.assertEqual(target.key in str(state), visible)
+            listing = self.output("지도 목록")
+            self.assertEqual(target.key in listing, visible)
+            self.assertIn(restricted.key, listing)
+            self.assertEqual(self.char1.profile_snapshot()["visited"], before)
+
+    def test_ambiguous_alias_does_not_disclose_destination(self):
+        for key, zone in (("왼쪽", "ridge"), ("오른쪽", "jungle_gate")):
+            create_object(Exit, key=key, aliases=["갈림길"], location=self.char1.location,
+                          destination=self.rooms[zone])
+        result = self.output("갈림길")
+        self.assertIn("왼쪽", result)
+        self.assertIn("오른쪽", result)
+        for zone in ("ridge", "jungle_gate"):
+            self.assertNotIn(self.rooms[zone].key, result)
