@@ -147,7 +147,8 @@ def _gate_errors(zone, requirement, flags):
 
 def _dialogue_errors(registry, assignments, quests, rooms):
     for target, spawn_id in registry.npc_links.items():
-        dialogue = registry.actors[target].profiles["dialogue"]
+        actor = registry.actors[target]
+        dialogue = actor.profiles["dialogue"]
         if intents_for(dialogue["role"]) is not MISSION:
             continue
         source = f"actors/{target}"
@@ -166,6 +167,8 @@ def _dialogue_errors(registry, assignments, quests, rooms):
         keywords = {item.keyword for item in topics}
         lines = [(f"{source}/{field}", dialogue.get(field)) for field in ("mission", "region")]
         if identity:
+            if "region" not in dialogue:
+                lines.append((f"{source}/presentation/description", actor.presentation.description))
             quest = quests[identity]
             lines.append((f"quests/{identity}/name", quest.get("name")))
             hints = quest.get("hints")

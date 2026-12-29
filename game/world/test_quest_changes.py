@@ -327,6 +327,25 @@ class Decisions(TestCase):
                         self.assertIn(f"guide/{field}", str(issues))
                         self.assertIn(word, str(issues))
 
+    def test_t28_region_checks_only_the_effective_description(self):
+        self.prepare()
+        guide, guard = self.extra.actors
+        for word in ("재발급", "출입증", "미등록후속", "진행"):
+            with self.subTest(word=word):
+                presentation = replace(guide.presentation, description=f"〈{word}〉을 확인하세요.")
+                dialogue = {"role": "Pathfinder"}
+                actor = replace(guide, presentation=presentation, profiles={"dialogue": dialogue})
+                self.extra = replace(self.extra, actors=(actor, guard))
+                issues = self.register().issues
+                if word == "진행":
+                    self.assertEqual(issues, [])
+                else:
+                    self.assertTrue(any("guide/presentation/description" in issue and word in issue
+                                        for issue in issues), issues)
+                explicit = replace(actor, profiles={"dialogue": dict(dialogue, region="〈지역〉 안내")})
+                self.extra = replace(self.extra, actors=(explicit, guard))
+                self.register().require_valid()
+
     def test_t28_greeting_and_progress_validate_embedded_topics(self):
         self.prepare()
         self.data["name"] = "〈임무〉"
