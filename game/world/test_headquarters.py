@@ -15,30 +15,10 @@ from world.quests import QUESTS
 
 
 def content_targets():
-    """순수 검사에 필요한 기존 hint/quest 대상의 최소 콘텐츠 fixture."""
-    targets = {
-        "shared_container": {"room": "storage_room", "actions": ["넣어", "꺼내"]},
-        "personal_locker": {"room": "storage_room", "actions": ["넣어", "꺼내"]},
-        "instructor": {"room": "training_office", "typeclass": "TrainingManager", "actions": ["재분배"],
-                       "presence": "훈련 기록을 정리하고 있다.", "description": "훈련 기록을 관리한다.", "dialogue": "투자 방향을 정리해 드립니다."},
-        "salvage_officer": {"room": "salvage_office", "actions": ["환율", "교환"]},
-        "hq_admin_key_cabinet": {"room": "hq_lounge", "typeclass": "AdminKeyCabinet", "actions": ["조사"]},
-    }
-    for shop_id, room in (("supply", "supply_shop"), ("weapon", "weapon_shop"), ("armor", "armor_shop"), ("outpost_weapon", "outpost_weapon"), ("outpost_equipment", "outpost_equipment")):
-        targets[shop_id + "_shopkeeper"] = {"room": room, "typeclass": "Shopkeeper", "shop_id": shop_id, "actions": ["목록", "사", "가치", "팔아"]}
-    for zone, room in ROOMS.items():
-        for hint in room.get("hints", []):
-            if "target" in hint:
-                target = targets.setdefault(hint["target"], {"room": zone, "actions": []})
-                if "intent" in hint:
-                    target["typeclass"] = "Commander" if hint["target"] == "commander" else "Pathfinder"
-                elif hint["action"] not in target["actions"]:
-                    target["actions"].append(hint["action"])
-    for quest in QUESTS.values():
-        for _, target, role, _ in quest["steps"]:
-            if role != "hostile":
-                targets.setdefault(target, {"room": "dock", "actions": []})
-    return targets
+    """실물 의존성이 없는 실제 선언을 각 반례에 독립적으로 제공한다."""
+    from world.content.interactables import INTERACTABLES
+
+    return deepcopy(INTERACTABLES)
 
 
 class HeadquartersRulesTests(TestCase):

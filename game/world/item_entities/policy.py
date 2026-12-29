@@ -1,6 +1,6 @@
 """아이템 operation의 단일 판정. 알려지지 않은 행동은 기본 거절한다."""
 
-from world.content import ITEMS
+from collections.abc import Mapping
 
 # equip/unequip/load/unload는 root 행동이며 이전·처분은 내부 물품 보호도 검사한다.
 # 새 행동은 policy 허용 여부와 함께 트리 적용 범위를 먼저 정의해야 한다.
@@ -20,12 +20,21 @@ TREE_OPERATION_SCOPES = {
 }
 
 
+def definition_allows(definition, operation):
+    """등록 검사와 실물 조작이 같은 정의의 행동 권한을 사용한다."""
+    policy = definition.get("operation_policy") if isinstance(definition, Mapping) else None
+    return (isinstance(operation, str) and operation in TREE_OPERATION_SCOPES
+            and isinstance(policy, Mapping) and policy.get(operation) is True)
+
+
 def can_item_operation(item, operation, *, loaded_magazine_item=None):
+    from world.content import ITEMS
+
     if not isinstance(operation, str) or operation not in TREE_OPERATION_SCOPES:
         return False
     identity = item if isinstance(item, str) else item.definition_id
     definition = ITEMS.get(identity, {})
-    if definition.get("operation_policy", {}).get(operation) is not True:
+    if not definition_allows(definition, operation):
         return False
     if not isinstance(item, str) and operation in ("sell", "burn") and definition.get("firearm_family"):
         if loaded_magazine_item is not None:

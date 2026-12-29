@@ -2,7 +2,7 @@
 
 from random import Random
 
-from world.content.loot_v1 import LOOT
+from world.content import LOOT
 
 
 def updated_enemy_hp(old_hp, old_max, maximum, state, has_combatants):
@@ -28,7 +28,8 @@ def roll_loot(enemy_id, rng=None):
     if "resource" in definition:
         chance, options = definition["resource"]
         if rng.random() < chance:
-            identity = choice(options, rng.random())
+            # 자원 합계의 부동소수점 오차만 마지막 후보로 흡수한다. special은 미지급 허용.
+            identity = choice(options, rng.random()) or options[-1][0]
             low, high = definition.get("quantities", {}).get(identity, (1, 1))
             result.append({"id": identity, "quantity": rng.randint(low, high)})
     if "special" in definition:

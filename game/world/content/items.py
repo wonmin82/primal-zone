@@ -83,6 +83,8 @@ for identity, name, quest in (
 
 # 최종 장비는 별도 stable ID를 사용한다. 이전 ID 해석은 migration mapping에만 있다.
 
+if duplicates := ITEMS.keys() & FINAL_ITEMS.keys():
+    raise ValueError(f"items.ITEMS와 final_items.FINAL_ITEMS의 품목 ID 중복 {sorted(duplicates)}")
 ITEMS.update(FINAL_ITEMS)
 for identity, price in {
     "mag_9_small": 16, "mag_9_standard": 24, "mag_9_extended": 40,

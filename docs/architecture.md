@@ -6,6 +6,10 @@
 
 아래의 Phase별 설명과 과거 경로는 해당 시점의 기록이다. 현재 상태는 각 절의 명시적 전환·완료 기록과 [Action 전환표](action-migration.md)를 함께 확인하며, 역사적 설명을 현행 구현으로 해석하지 않는다.
 
+## 지역 등록
+
+[지역 등록과 기준 측정](region-registry.md)에 구성 선택, 원본과 조회 자료의 관계, 오류 진단과 격리 검사 조건을 기록한다.
+
 ## Action Phase 1 기반
 
 통합 Actor v1.6의 [설계 v1.6](actor-unification-design-v1.md), [실행 계획 v1.0](actor-unification-implementation-plan-v1.md), [Phase 1 구현·검증 기록](actor-phase1-validation.md)을 함께 확인한다. PR-A Foundation은 Actor/Capability·Global/Entity Source·복합 효과·내부 Principal·Encounter/복구·World Format의 기반 계약을 격리 Fixture로 제공한다. 운영 Actor 콘텐츠와 Bootstrap의 전면 전환은 PR-B 범위이며 아래 기존 게임 경로와 혼동하지 않는다.
