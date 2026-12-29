@@ -1,5 +1,8 @@
 """지역별 콘텐츠를 합쳐 기존 world.content import surface를 유지한다."""
 
+from world.content_selection import selected_regions
+
+from . import drop_data, quest_data
 from .deep_jungle import ENEMIES as JUNGLE_ENEMIES
 from .deep_jungle import ROOMS as JUNGLE_ROOMS
 from .directions import (
@@ -10,10 +13,14 @@ from .directions import (
     OPPOSITE_DIRECTIONS,
     ordered_directions,
 )
+from .doors import DOORS
 from .economy import SALVAGE_CREDIT_RATE
 from .headquarters import MAP_SHEETS as HEADQUARTERS_SHEETS
 from .headquarters import ROOMS as HEADQUARTERS_ROOMS
+from .interactables import INTERACTABLES
 from .items import EQUIPMENT_ACTIONS, ITEMS, UNEQUIP_ACTIONS, find_id
+from .registry import register, spawn_id
+from .schema import Region
 from .shops import SHOP_CATALOGS
 from .starter import ENEMIES as STARTER_ENEMIES
 from .starter import ROOMS as STARTER_ROOMS
@@ -21,41 +28,49 @@ from .starter import ROOMS as STARTER_ROOMS
 # 기존 import surface만 유지한다. OPPOSITES의 의미는 방향 alias다.
 OPPOSITES = DIRECTION_ALIASES
 
-REGION_ENEMIES = {"outpost": STARTER_ENEMIES, "deep_jungle": JUNGLE_ENEMIES}
-ENEMIES = {
-    identity: data for enemies in REGION_ENEMIES.values() for identity, data in enemies.items()
-}
-ROOMS = {**HEADQUARTERS_ROOMS, **STARTER_ROOMS, **JUNGLE_ROOMS}
-REGIONS = {
-    "headquarters": {
-        "name": "탐사대 본부",
-        "weather_zone": "island",
-        "recommended_level": (1, 1),
-        "entry": "staging_room",
-        "rooms": tuple(HEADQUARTERS_ROOMS),
-        "map": {"sheets": HEADQUARTERS_SHEETS},
-    },
-    "outpost": {
-        "name": "탐사대 전초구역",
-        "weather_zone": "island",
-        "recommended_level": (1, 4),
-        "entry": "dock",
-        "rooms": tuple(STARTER_ROOMS),
-    },
-    "deep_jungle": {
-        "name": "깊은 밀림",
-        "weather_zone": "island",
-        "recommended_level": (4, 10),
-        "entry": "jungle_edge",
-        "rooms": tuple(JUNGLE_ROOMS),
-    },
-}
-ROOM_REGION = {zone: region for region, data in REGIONS.items() for zone in data["rooms"]}
+
+def declarations(selection):
+    """기존 모듈을 제자리에서 읽고 명시한 순서로만 선택한다."""
+    available = {
+        "headquarters": Region(
+            "headquarters", "headquarters",
+            {"name": "탐사대 본부", "weather_zone": "island", "recommended_level": (1, 1),
+             "entry": "staging_room", "map": {"sheets": HEADQUARTERS_SHEETS}},
+            HEADQUARTERS_ROOMS,
+        ),
+        "outpost": Region(
+            "outpost", "starter",
+            {"name": "탐사대 전초구역", "weather_zone": "island",
+             "recommended_level": (1, 4), "entry": "dock"},
+            STARTER_ROOMS, STARTER_ENEMIES, quest_data.OUTPOST, drop_data.OUTPOST,
+        ),
+        "deep_jungle": Region(
+            "deep_jungle", "deep_jungle",
+            {"name": "깊은 밀림", "weather_zone": "island",
+             "recommended_level": (4, 10), "entry": "jungle_edge"},
+            JUNGLE_ROOMS, JUNGLE_ENEMIES, quest_data.JUNGLE, drop_data.JUNGLE,
+        ),
+    }
+    if "probe" in selection:
+        from .probe import PROBE
+
+        available["probe"] = PROBE
+    return tuple(available[key] for key in selection)
+
+
+DECLARATIONS = declarations(selected_regions())
+REGISTRY = register(DECLARATIONS, INTERACTABLES, ITEMS, SHOP_CATALOGS, DOORS).require_valid()
+REGIONS = REGISTRY.regions
+ROOMS = REGISTRY.rooms
+ROOM_REGION = REGISTRY.room_region
+REGION_ENEMIES = REGISTRY.region_enemies
+ENEMIES = REGISTRY.enemies
+QUESTS = REGISTRY.quests
+LOOT = REGISTRY.loot
 
 
 def spawn_id_for(zone, enemy_id):
-    """기존 zone:enemy 태그를 기본값으로 유지하며 이동할 spawn만 ID를 고정한다."""
-    return ROOMS[zone].get("spawn_ids", {}).get(enemy_id, f"{zone}:{enemy_id}")
+    return spawn_id(ROOMS[zone], zone, enemy_id)
 
 
 __all__ = [

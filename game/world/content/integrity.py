@@ -8,6 +8,7 @@ from world.attack_phrase_validation import is_attack_verb
 from world.content import (
     ENEMIES,
     ITEMS,
+    LOOT,
     REGION_ENEMIES,
     REGIONS,
     ROOM_REGION,
@@ -16,11 +17,16 @@ from world.content import (
     spawn_id_for,
 )
 from world.content.directions import OPPOSITE_DIRECTIONS
+from world.content.doors import DOORS
 from world.content.economy import SALVAGE_CREDIT_RATE
 from world.content.environment import EXPOSURES, LIGHT_PROFILES, WEATHER_ZONES, WEATHERS
 from world.content.facilities import FACILITIES
 from world.content.final_items import BAREHAND_NARRATION
-from world.content.headquarters import ELEVATOR_ROOM, HQ_LANDINGS, ROOF_ROOMS, ROOF_SIDES
+from world.content.headquarters import ROOF_ROOMS
+from world.content.interactables import INTERACTABLES
+from world.content.validation import headquarters, policies
+from world.content.validation.drops import drop_errors, progression_errors
+from world.content.validation.quests import quest_errors
 from world.item_entities.policy import definition_errors
 from world.map_layout import MapDeclarationInvalid
 from world.map_metadata import build_catalog, validate_geometry
@@ -84,154 +90,19 @@ def recovery_errors(identity, definition, field):
 
 
 def headquarters_errors():
-    """본부 평면 동선·시설·수직 이동을 검사한다."""
-    expected = {
-        "staging_room": {"남": "hq_concourse"},
-        "hq_concourse": {"북": "staging_room", "서": "dock", "동": "hq_admin_office", "남": "hq_lounge"},
-        "hq_admin_office": {"서": "hq_concourse"}, "hq_lounge": {"북": "hq_concourse"},
-        "dock": {"북": "grass", "동": "hq_concourse"},
-        "support_roof": dict(ROOF_SIDES),
-    }
-    for direction, zone in ROOF_SIDES.items():
-        expected[zone] = {OPPOSITE_DIRECTIONS[direction]: "support_roof"}
-    corridors = []
-    for floor in (2, 3, 4, 5):
-        positions = ("w2", "w1", "c", "e1", "e2") if floor == 5 else ("w1", "c", "e1")
-        row = [f"support_{floor}f_{position}" for position in positions]
-        corridors.extend(row)
-        for index, zone in enumerate(row):
-            expected[zone] = {}
-            if index:
-                expected[zone]["서"] = row[index - 1]
-            if index + 1 < len(row):
-                expected[zone]["동"] = row[index + 1]
-    facilities = (
-        ("storage_room", "support_2f_w1", "북"), ("supply_shop", "support_2f_c", "북"),
-        ("salvage_office", "support_2f_e1", "북"),
-        ("medical_waiting", "support_3f_w1", "북"), ("infirmary", "support_3f_c", "북"),
-        ("recovery_room", "support_3f_e1", "북"),
-        ("training_room", "support_4f_w1", "북"), ("survival_training_room", "support_4f_w1", "남"),
-        ("training_office", "support_4f_c", "북"), ("tactics_room", "support_4f_c", "남"),
-        ("shooting_range", "support_4f_e1", "북"), ("medical_training_room", "support_4f_e1", "남"),
-        ("armor_shop", "support_5f_w1", "북"), ("weapon_shop", "support_5f_e1", "북"),
-        ("outpost_equipment", "support_5f_w2", "북"), ("outpost_weapon", "support_5f_e2", "북"),
-        ("reserved_equipment", "support_5f_w2", "남"), ("reserved_weapon", "support_5f_e2", "남"),
-    )
-    for facility, corridor, direction in facilities:
-        expected[facility] = {OPPOSITE_DIRECTIONS[direction]: corridor}
-        expected[corridor][direction] = facility
-    for index, (_, landing, stairs) in enumerate(HQ_LANDINGS):
-        expected[landing].update({"계단": stairs, "승강기": ELEVATOR_ROOM})
-        expected[stairs] = {"나가기": landing}
-        if index + 1 < len(HQ_LANDINGS):
-            expected[stairs]["위"] = HQ_LANDINGS[index + 1][2]
-        if index:
-            expected[stairs]["아래"] = HQ_LANDINGS[index - 1][2]
-    issues = []
-    for zone in ROOF_ROOMS:
-        room = ROOMS.get(zone, {})
-        if zone not in REGIONS["headquarters"]["rooms"] or room.get("safe") is not True or room.get("enemies") != []:
-            issues.append(f"{zone}: 옥상은 headquarters의 안전한 비전투 Room이어야 합니다.")
-        if room.get("exposure") != "outdoor" or room.get("light_profile") != "natural":
-            issues.append(f"{zone}: 옥상 환경은 outdoor/natural이어야 합니다.")
-        for field in ("hints", "requires", "quest", "items", "rewards"):
-            if room.get(field):
-                issues.append(f"{zone}: 옥상 검증 Room에는 {field}를 둘 수 없습니다.")
-    for zone, exits in expected.items():
-        if ROOMS.get(zone, {}).get("exits") != exits:
-            issues.append(f"{zone}: 본부 5층 출구 배치가 올바르지 않습니다.")
-    for zone in corridors:
-        blocked = ROOMS.get(zone, {}).get("blocked_exits", {})
-        if not isinstance(blocked, dict) or set(blocked) != {"북", "남"} - set(expected[zone]):
-            issues.append(f"{zone}: 본부 폐쇄 출입구 배치가 올바르지 않습니다.")
-    for facility, corridor, direction in facilities:
-        incoming = [(zone, direction) for zone, room in ROOMS.items()
-                    for direction, target in room["exits"].items() if target == facility]
-        if incoming != [(corridor, direction)]:
-            issues.append(f"{facility}: 시설 Room은 지정 복도에서만 연결되어야 합니다.")
-    return issues
+    return headquarters.headquarters_errors(ROOMS, REGIONS)
 
 
 def elevator_errors():
-    issues, region = [], REGIONS.get("headquarters", {}).get("rooms", ())
-    if ROOMS.get(ELEVATOR_ROOM, {}).get("exits") != {label: landing for label, landing, _ in HQ_LANDINGS}:
-        issues.append("승강기 Room은 여섯 층별 실제 출구만 가져야 합니다.")
-    if ELEVATOR_ROOM not in region:
-        issues.append("승강기 Room은 headquarters Region에 속해야 합니다.")
-    for _, landing, stairs in HQ_LANDINGS:
-        if ROOMS.get(landing, {}).get("exits", {}).get("승강기") != ELEVATOR_ROOM:
-            issues.append(f"{landing}: 승강기 진입 출구가 올바르지 않습니다.")
-        room = ROOMS.get(stairs, {})
-        if (stairs not in region or not room.get("safe") or room.get("enemies") != []
-                or room.get("exposure") != "indoor" or room.get("light_profile") != "artificial"
-                or room.get("recovery") or room.get("hints")):
-            issues.append(f"{stairs}: 안전한 실내 계단 Room이며 추가 서비스/회복이 없어야 합니다.")
-    incoming = {(zone, direction) for zone, room in ROOMS.items() for direction, target in room["exits"].items()
-                if target == ELEVATOR_ROOM}
-    if incoming != {(landing, "승강기") for _, landing, _ in HQ_LANDINGS}:
-        issues.append("승강기 진입은 여섯 중앙 공간의 실제 승강기 출구만 허용합니다.")
-    return issues
+    return headquarters.elevator_errors(ROOMS, REGIONS)
 
 
 def shop_errors():
-    issues = []
-    if set(SHOP_CATALOGS) != {"supply", "weapon", "armor", "outpost_weapon", "outpost_equipment"}:
-        issues.append("상점 catalog ID가 올바르지 않습니다.")
-    items = []
-    for shop_id, definition in SHOP_CATALOGS.items():
-        if not isinstance(definition, dict) or set(definition) != {"purchase_catalog", "accepts"}:
-            issues.append(f"{shop_id}: purchase_catalog와 accepts가 필요합니다.")
-            continue
-        catalog = definition["purchase_catalog"]
-        if not definition["accepts"] or any(category not in {"weapon", "hand_equipment", "armor", "equipment", "tool", "consumable", "magazine", "ammo"}
-                                            for category in definition["accepts"]):
-            issues.append(f"{shop_id}: 매입 category가 올바르지 않습니다.")
-        if not catalog:
-            issues.append(f"{shop_id}: 상점 판매 목록이 비었습니다.")
-        if not isinstance(catalog, (tuple, list)):
-            issues.append(f"{shop_id}: catalog는 가격 없이 item ID 목록만 가져야 합니다.")
-        for item in catalog:
-            items.append(item)
-            if item not in ITEMS:
-                issues.append(f"{item}: 상점 아이템 정의가 없습니다.")
-            price = ITEMS.get(item, {}).get("value")
-            if type(price) is not int or price <= 0:
-                issues.append(f"{shop_id}/{item}: 가격은 양의 정수여야 합니다.")
-        if len(catalog) != len(set(catalog)):
-            issues.append(f"{shop_id}: 같은 catalog에서 아이템이 중복되었습니다.")
-    return issues
+    return policies.shop_errors(SHOP_CATALOGS, ITEMS)
 
 
 def door_errors(interactables):
-    from world.content.doors import DOORS
-    issues, endpoints = [], set()
-    expected = {
-        "hq_admin_door": (("hq_concourse", "동", "hq_admin_office"), ("hq_admin_office", "서", "hq_concourse")),
-        "recovery_room_door": (("support_3f_e1", "북", "recovery_room"), ("recovery_room", "남", "support_3f_e1")),
-    }
-    if set(DOORS) != set(expected):
-        issues.append("관리 Door stable ID가 다릅니다.")
-    for identity, definition in DOORS.items():
-        if definition.get("endpoints") != expected.get(identity):
-            issues.append(f"{identity}: 고정 endpoint가 다릅니다.")
-        for origin, direction, destination in definition.get("endpoints", ()):
-            if (origin, direction) in endpoints or ROOMS.get(origin, {}).get("exits", {}).get(direction) != destination:
-                issues.append(f"{identity}: endpoint 중복/정적 연결 손상")
-            endpoints.add((origin, direction))
-        if identity == "hq_admin_door" and (definition.get("initial_state") != "LOCKED" or definition.get("lockable") is not True
-                or definition.get("key_id") != "hq_admin_key" or definition.get("inside_room_id") != "hq_admin_office"):
-            issues.append(f"{identity}: 관리실 문 정책 불일치")
-        if identity == "recovery_room_door" and (definition.get("initial_state") != "OPEN" or definition.get("lockable") is not False
-                or definition.get("key_id") or definition.get("inside_room_id")):
-            issues.append(f"{identity}: 회복실 문 정책 불일치")
-    cabinet = interactables.get("hq_admin_key_cabinet", {})
-    if cabinet.get("room") != "hq_lounge" or cabinet.get("typeclass") != "AdminKeyCabinet" or tuple(cabinet.get("actions", ())) != ("조사",):
-        issues.append("관리실 열쇠함 배치/조사 불일치")
-    key = ITEMS.get("hq_admin_key", {})
-    if key.get("item_type") != "key":
-        issues.append("관리실 열쇠 타입 불일치")
-    issues.extend(definition_errors("hq_admin_key", key))
-    return issues
+    return policies.door_errors(DOORS, ROOMS, ITEMS, interactables)
 
 
 def errors(interactables):
@@ -239,7 +110,10 @@ def errors(interactables):
     issues.extend(_attack_narration_errors("맨손", BAREHAND_NARRATION))
     from world.final_content import errors as final_errors
 
-    issues.extend(final_errors())
+    issues.extend(final_errors(include_drops=False))
+    issues.extend(drop_errors(ENEMIES, LOOT, ITEMS))
+    issues.extend(progression_errors(QUESTS, SHOP_CATALOGS, ITEMS, INTERACTABLES))
+    issues.extend(quest_errors(QUESTS, ROOMS, ENEMIES, interactables))
     from world.progression import ATTRIBUTES, SKILLS
 
     for identity, definition in interactables.items():
@@ -345,17 +219,6 @@ def errors(interactables):
             if enemy not in ENEMIES:
                 issues.append(f"{zone}: {enemy} 정의가 없습니다.")
             spawns.append(spawn_id_for(zone, enemy))
-        requirement = room.get("requires")
-        if requirement and (
-            requirement["quest"] not in QUESTS
-            or requirement["flag"]
-            not in {flag for flag, *_ in QUESTS[requirement["quest"]]["steps"]}
-        ):
-            issues.append(f"{zone}: Gate 진행 필드가 없습니다.")
-        if requirement and "observe_message" in requirement:
-            message = requirement["observe_message"]
-            if not isinstance(message, str) or not message.strip():
-                issues.append(f"{zone}: 관찰 차단 문구는 비어 있지 않은 문자열이어야 합니다.")
     if len(spawns) != len(set(spawns)):
         issues.append("Enemy spawn ID가 중복되었습니다.")
     for enemy, data in ENEMIES.items():
@@ -363,17 +226,6 @@ def errors(interactables):
             issues.append(f"{enemy}: 시체 보급칩은 양의 정수여야 합니다.")
         if not data.get("presence") or not data.get("distant_presence"):
             issues.append(f"{enemy}: 현재/원거리 존재 묘사가 없습니다.")
-        from world.content.loot_v1 import LOOT
-
-        loot = LOOT.get(enemy, {})
-        for group in ("resource", "special"):
-            options = loot.get(group, ()) if group == "special" else loot.get(group, (0, ()))[1]
-            if any(identity not in ITEMS or not 0 < weight <= 1 for identity, weight in options) or sum(weight for _, weight in options) > 1.000001:
-                issues.append(f"{enemy}: 드롭 definition/확률이 올바르지 않습니다.")
-        if loot.get("trophy") and loot["trophy"] not in ITEMS:
-            issues.append(f"{enemy}: trophy 정의가 없습니다.")
-        if data.get("boss_quest") and data["boss_quest"] not in QUESTS:
-            issues.append(f"{enemy}: 임무 정의가 없습니다.")
     for key, data in ITEMS.items():
         issues.extend(definition_errors(key, data))
         issues.extend(item_attack_narration_errors(key, data))
@@ -409,21 +261,6 @@ def errors(interactables):
             issues.append(f"{identity}: 의료 행동 정의가 올바르지 않습니다.")
     if tuple(interactables.get("salvage_officer", {}).get("actions", ())) != ("환율", "교환"):
         issues.append("salvage_officer: 정산 행동 정의가 올바르지 않습니다.")
-    for quest_id, data in QUESTS.items():
-        requirement = data.get("requires")
-        if requirement and (
-            requirement[0] not in QUESTS
-            or requirement[1] not in {flag for flag, *_ in QUESTS[requirement[0]]["steps"]}
-        ):
-            issues.append(f"{quest_id}: 선행 임무 필드가 없습니다.")
-        flags = [step[0] for step in data["steps"]]
-        if len(flags) != len(set(flags)) or not flags or flags[-1] != "claimed":
-            issues.append(f"{quest_id}: 임무 단계가 잘못되었습니다.")
-        if len(data["hints"]) != len(flags) + 1:
-            issues.append(f"{quest_id}: 안내 단계 수가 맞지 않습니다.")
-        for _, target, role, _ in data["steps"]:
-            if target not in (ENEMIES if role == "hostile" else interactables):
-                issues.append(f"{quest_id}: 단계 대상 {target} 정의가 없습니다.")
     for zone, data in WEATHER_ZONES.items():
         if data.get("initial") not in WEATHERS:
             issues.append(f"{zone}: 초기 날씨가 없습니다.")

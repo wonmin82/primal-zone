@@ -1,0 +1,134 @@
+"""임무 단계의 형식과 실제 배치·선행 플래그를 독립적으로 대조한다."""
+
+from collections import defaultdict
+from collections.abc import Mapping
+
+from world.dialogue_intents import intents_for
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _fields(value, size):
+    return isinstance(value, (tuple, list)) and len(value) == size and all(map(_text, value))
+
+
+def _steps(path, quest, issues):
+    steps = quest.get("steps")
+    if not isinstance(steps, (tuple, list)):
+        issues.append(f"{path}/steps: 단계 목록 누락 또는 형식 오류로 단계 검사 생략")
+        return []
+    hints = quest.get("hints")
+    if not isinstance(hints, (tuple, list)) or len(hints) != len(steps) + 1 or not all(map(_text, hints)):
+        issues.append(f"{path}/hints: 단계별 안내와 최종 완료 안내가 필요합니다.")
+    valid = []
+    for index, step in enumerate(steps):
+        source = f"{path}/steps[{index}]"
+        if not _fields(step, 4) or step[2] not in ("npc", "object", "hostile"):
+            issues.append(f"{source}: 플래그·대상·역할·문구 오류로 대상 검사 생략")
+            continue
+        valid.append((source, *step[:3]))
+    flags = [flag for _, flag, _, _ in valid]
+    if len(set(flags)) != len(flags):
+        issues.append(f"{path}/steps: 임무 플래그 중복")
+    if not flags or flags[0] != "started" or flags[-1] != "claimed":
+        issues.append(f"{path}/steps: 첫 started와 마지막 claimed가 필요합니다.")
+    elif valid[0][2:] != valid[-1][2:] or valid[0][3] != "npc":
+        issues.append(f"{path}/steps: 수락과 보고는 같은 담당 NPC가 필요합니다.")
+    return valid
+
+
+def _prerequisite_errors(requires, flags):
+    issues, edges = [], {}
+    for identity, pair in requires.items():
+        source = f"quests/{identity}/requires"
+        if not _fields(pair, 2):
+            issues.append(f"{source}: 선행 임무와 플래그 쌍이 필요합니다. 참조 검사 생략")
+        elif pair[1] not in flags.get(pair[0], ()):
+            issues.append(f"{source}: 선행 임무 필드 {pair[0]}/{pair[1]}가 없습니다.")
+        else:
+            edges[identity] = pair[0]
+    checked = set()
+    for identity in edges:
+        chain = {}
+        while identity in edges and identity not in checked:
+            if identity in chain:
+                cycle = [*list(chain)[chain[identity]:], identity]
+                issues.append(f"quests/{identity}/requires: 선행 임무 순환 {' → '.join(cycle)}")
+                break
+            chain[identity] = len(chain)
+            identity = edges[identity]
+        checked.update(chain)
+    return issues
+
+
+def _gate_errors(zone, requirement, flags):
+    path = f"rooms/{zone}/requires"
+    if not isinstance(requirement, Mapping):
+        return [f"{path}: 진입 조건 형식 오류로 참조 검사 생략"]
+    if not requirement:  # 기존 빈 사전은 진입 제한이 없는 방이다.
+        return []
+    issues = []
+    quest, flag = requirement.get("quest"), requirement.get("flag")
+    if not _text(quest) or not _text(flag) or flag not in flags.get(quest, ()):
+        issues.append(f"{path}: Gate 진행 필드 {quest}/{flag}가 없습니다.")
+    if not _text(requirement.get("message")):
+        issues.append(f"{path}/message: 진입 거절 문구가 필요합니다.")
+    if "observe_message" in requirement and not _text(requirement["observe_message"]):
+        issues.append(f"{path}/observe_message: 관찰 차단 문구는 비어 있지 않은 문자열이어야 합니다.")
+    return issues
+
+
+def quest_errors(quests, rooms, enemies, interactables):
+    issues, flags, requires = [], {}, {}
+    spawns, targets = defaultdict(list), defaultdict(list)
+    for zone, room in rooms.items():
+        if isinstance(room, Mapping) and isinstance(room.get("enemies"), (tuple, list)):
+            for enemy in room["enemies"]:
+                if _text(enemy):
+                    spawns[enemy].append(zone)
+
+    for identity, quest in quests.items():
+        path = f"quests/{identity}"
+        if not isinstance(quest, Mapping):
+            issues.append(f"{path}: 임무 형식 오류로 단계 검사 생략")
+            continue
+        if not _text(quest.get("name")):
+            issues.append(f"{path}/name: 임무 이름이 필요합니다.")
+        if "requires" in quest:
+            requires[identity] = quest["requires"]
+        steps = _steps(path, quest, issues)
+        flags[identity] = {flag for _, flag, _, _ in steps}
+        for source, flag, target, role in steps:
+            if role == "hostile":
+                targets[target].append(identity)
+                enemy = enemies.get(target)
+                if not isinstance(enemy, Mapping):
+                    issues.append(f"{source}: 단계 대상 {target} 정의가 없습니다. 보스 검사 생략")
+                    continue
+                if flag != "boss_defeated" or enemy.get("boss") is not True or enemy.get("boss_quest") != identity:
+                    issues.append(f"{source}: enemies/{target}/boss_quest와 boss_defeated 연결 불일치")
+                if len(spawns[target]) != 1:
+                    issues.append(f"{source}: 보스 {target} 배치가 1개여야 합니다. 현재 {spawns[target]}")
+                continue
+            row = interactables.get(target)
+            if not isinstance(row, Mapping) or not _text(row.get("room")) or row["room"] not in rooms:
+                issues.append(f"{source}: 단계 대상 {target} 정의 또는 배치가 없습니다.")
+            elif role == "npc":
+                kind = row.get("typeclass")
+                intents = {intent.intent_id for intent in intents_for(kind)} if _text(kind) else set()
+                if not {"accept", "report"} <= intents:
+                    issues.append(f"{source}: {target}의 수락·보고 역할이 없습니다.")
+            elif not row.get("actions"):
+                issues.append(f"{source}: 조사 대상 {target}의 행동이 없습니다.")
+
+    for enemy_id, enemy in enemies.items():
+        if isinstance(enemy, Mapping) and (enemy.get("boss") or "boss_quest" in enemy):
+            if targets[enemy_id] != [enemy.get("boss_quest")]:
+                issues.append(f"enemies/{enemy_id}/boss_quest: 임무의 처치 대상과 일치해야 합니다.")
+    issues.extend(_prerequisite_errors(requires, flags))
+    for zone, room in rooms.items():
+        if isinstance(room, Mapping) and "requires" in room:
+            issues.extend(_gate_errors(zone, room["requires"], flags))
+    return issues

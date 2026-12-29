@@ -2,10 +2,14 @@
 
 from types import MappingProxyType
 
-from typeclasses.interactables import INTERACTABLES, Shopkeeper
-
 from world.actions.schema import ArgumentDefinition
 from world.content import ROOMS, spawn_id_for
+from world.content.interactables import (
+    INTERACTABLES,
+    SHOP_DESCRIPTION,
+    SHOP_DETECTABILITY,
+    SHOP_PRESENCE,
+)
 
 from .hostile_content import HOSTILE_ACTORS
 from .schema import (
@@ -43,7 +47,7 @@ ACTORS = MappingProxyType({
     **{identity: trainer_definition(identity, row) for identity, row in TRAINERS.items()},
     **{identity: ActorDefinition(
         identity, row["name"], Classification.HUMAN,
-        ActorPresentation(Shopkeeper.description, Shopkeeper.presence, detectability=Shopkeeper.detectability),
+        ActorPresentation(SHOP_DESCRIPTION, SHOP_PRESENCE, detectability=SHOP_DETECTABILITY),
         aliases=row["aliases"], capabilities=("dialogue", "shop"),
         profiles={"dialogue": {"role": "Shopkeeper"}}, defaults={"shop_id": row["shop_id"]},
         action_provider_id="shop." + row["shop_id"],
@@ -81,10 +85,10 @@ ACTORS = MappingProxyType({
 ACTOR_SPAWNS = MappingProxyType({
     **{identity: ActorSpawn(identity, identity, row["room"])
        for identity, row in {**SHOPS, **TRAINERS}.items()},
-    "salvage_officer": ActorSpawn("salvage_officer", "salvage_officer", "salvage_office"),
-    "doctor": ActorSpawn("doctor", "doctor", "infirmary"),
-    "commander": ActorSpawn("commander", "commander", "dock"),
-    "pathfinder": ActorSpawn("pathfinder", "pathfinder", "jungle_edge"),
+    "salvage_officer": ActorSpawn("salvage_officer", "salvage_officer", INTERACTABLES["salvage_officer"]["room"]),
+    "doctor": ActorSpawn("doctor", "doctor", INTERACTABLES["doctor"]["room"]),
+    "commander": ActorSpawn("commander", "commander", INTERACTABLES["commander"]["room"]),
+    "pathfinder": ActorSpawn("pathfinder", "pathfinder", INTERACTABLES["pathfinder"]["room"]),
     **{spawn_id_for(room_id, actor_id): ActorSpawn(spawn_id_for(room_id, actor_id), actor_id, room_id)
     for room_id, room in ROOMS.items()
     for actor_id in room["enemies"]},

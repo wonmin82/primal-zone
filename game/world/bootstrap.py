@@ -20,7 +20,10 @@ def build_world():
     from world.actors.validation import ActorDefinitionError
     from world.doors import install_doors
     from world.item_runtime import initialize_fresh, maintenance
+    from world.map_metadata import catalog, validate_geometry
 
+    # 실제 객체를 만들기 전에 같은 등록 결과로 지도를 확정한다.
+    validate_geometry(ROOMS, catalog())
     with world_change():
         issues = legacy_spawn_issues()
         if issues:

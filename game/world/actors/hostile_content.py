@@ -186,7 +186,11 @@ HOSTILE_ACTORS = MappingProxyType({
 def enemy_view(identities):
     """전환 중 기존 계산 호출자가 읽는 형태를 Actor 선언에서 파생한다."""
     output = {}
-    for identity in identities:
+    positions = {}
+    for i, identity in enumerate(identities):
+        if identity in positions:
+            raise ValueError(f"enemy_view[{i}]: {identity} 중복 (enemy_view[{positions[identity]}])")
+        positions[identity] = i
         actor = HOSTILE_ACTORS[identity]
         presentation = actor.presentation
         row = dict(actor.profiles["combat"], name=actor.name,
