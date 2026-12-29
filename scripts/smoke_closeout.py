@@ -385,6 +385,49 @@ class Closeout:
         items = {uid: (row["definition"], row["quantity"]) for uid, row in saved["items"].items()}
         return profile, items
 
+    async def retry_lost_report(self, npc, token, completed):
+        player = self.first
+        dropped = Counter()
+        done = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def drop_report(kind, args):
+            if kind == "pz_state" and completed(args[0]):
+                dropped["state"] += 1
+                return True
+            if kind != "pz_log":
+                return False
+            message = "".join(part["text"] for part in args[0]["segments"])
+            if message.endswith(f"{npc}에게 보고"):
+                dropped["echo"] += 1
+            elif "탐사를 마쳤습니다. 수고했습니다." in message:
+                dropped["completion"] += 1
+            elif dropped["completion"] and message.startswith("현재 사용 가능"):
+                dropped["guide"] += 1
+            elif "받은 보상" in message:
+                dropped["reward"] += 1
+            elif dropped["reward"] and args[0]["kind"] == "prompt":
+                dropped["prompt"] += 1
+                # Hold subsequent push frames in the socket until the retry is sent.
+                done.set()
+                await resume.wait()
+            else:
+                return False
+            return True
+
+        player.drop_frame = drop_report
+        try:
+            await player.send("pz_dialogue", [token])
+            await asyncio.wait_for(done.wait(), player.command_timeout)
+            assert dropped["completion"] == dropped["reward"] == 1 and dropped["state"] >= 1, dropped
+            assert not completed(player.state)
+            snapshot = await self.reward_snapshot()
+            await player.send("pz_dialogue", [token])
+            return snapshot, dropped
+        finally:
+            player.drop_frame = None
+            resume.set()
+
     async def report_quest(self, npc, identity, completed, *, lose_response=False):
         player = self.first
         before, old_items = await self.reward_snapshot()
@@ -395,41 +438,7 @@ class Closeout:
                      for part in log["segments"] if part["text"] == "〈보고〉" and "dialogue_selection" in part)
         expired = "대화 선택이 만료되었거나 유효하지 않습니다"
         if lose_response:
-            dropped = Counter()
-            done = asyncio.Event()
-
-            def drop_report(kind, args):
-                if done.is_set():
-                    return False
-                if kind == "pz_state" and completed(args[0]):
-                    dropped["state"] += 1
-                    return True
-                if kind != "pz_log":
-                    return False
-                message = "".join(part["text"] for part in args[0]["segments"])
-                if message.endswith(f"{npc}에게 보고"):
-                    dropped["echo"] += 1
-                elif "탐사를 마쳤습니다. 수고했습니다." in message:
-                    dropped["completion"] += 1
-                elif dropped["completion"] and message.startswith("현재 사용 가능"):
-                    dropped["guide"] += 1
-                elif "받은 보상" in message:
-                    dropped["reward"] += 1
-                elif dropped["reward"] and args[0]["kind"] == "prompt":
-                    dropped["prompt"] += 1
-                    done.set()
-                else:
-                    return False
-                return True
-
-            player.drop_frame = drop_report
-            try:
-                await player.send("pz_dialogue", [token])
-                await asyncio.wait_for(done.wait(), player.command_timeout)
-            finally:
-                player.drop_frame = None
-            assert dropped["completion"] == dropped["reward"] == 1 and dropped["state"] >= 1, dropped
-            assert not completed(player.state)
+            (after, items), dropped = await self.retry_lost_report(npc, token, completed)
         else:
             player.semantic_logs.clear()
             await player.send("pz_dialogue", [token])
@@ -440,7 +449,7 @@ class Closeout:
             for fragment in ("탐사를 마쳤습니다. 수고했습니다.", "받은 보상"):
                 assert sum(fragment in message for message in messages) == 1, fragment
 
-        after, items = await self.reward_snapshot()
+            after, items = await self.reward_snapshot()
         assert after["quests"][identity]["claimed"]
         for key in ("xp", "credits"):
             assert after[key] - before[key] == reward[key], key
@@ -460,7 +469,6 @@ class Closeout:
             self.scenario.report("R42-double-click", f"WebSocket 동일 토큰 연속 2회 / 완료·보상 각 1회 / {evidence}")
             return
 
-        await player.send("pz_dialogue", [token])
         await player.wait_message(expired)
         assert await self.reward_snapshot() == (after, items)
         self.scenario.report("R42-lost-response", f"WebSocket 수신단 폐기 {dict(dropped)} / {evidence} / "

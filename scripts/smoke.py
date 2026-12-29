@@ -69,7 +69,7 @@ class Client:
             async for raw in self.socket:
                 kind, args, _ = json.loads(raw)
                 # Drop selected frames before updating client state, logs or prompts.
-                if self.drop_frame and self.drop_frame(kind, args):
+                if self.drop_frame and await self.drop_frame(kind, args):
                     continue
                 self.received = (self.received + [kind])[-10:]
                 async with self.changed:

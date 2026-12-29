@@ -36,6 +36,43 @@ from scripts.smoke_snapshot import read_snapshot_transaction  # noqa: E402
 
 
 class SmokeContractsTests(TestCase):
+    def test_lost_report_preserves_the_push_buffered_after_its_prompt(self):
+        from smoke import Client
+
+        async def exercise():
+            client = Client("fixture", "unused", "ws://unused", command_timeout=1)
+            client.state = {"claimed": False}
+            control = Closeout(SimpleNamespace(players=[client, None, None]))
+            control.reward_snapshot = AsyncMock(return_value="saved")
+            sent = asyncio.Event()
+            attempts = []
+
+            async def send(kind, args):
+                attempts.append((kind, args, client.state["claimed"]))
+                sent.set()
+
+            async def incoming():
+                await sent.wait()
+                yield json.dumps(["pz_state", [{"claimed": True}], {}])
+                for kind, message in (("chat", "탐사를 마쳤습니다. 수고했습니다."),
+                                      ("event", "받은 보상"), ("prompt", ">")):
+                    yield json.dumps(["pz_log", [{"kind": kind, "segments": [{"text": message}]}], {}])
+                yield json.dumps(["pz_state", [{"claimed": True, "later": True}], {}])
+
+            client.send = send
+            client.socket = incoming()
+            client.closing = True
+            reader = asyncio.create_task(client.receive())
+            snapshot, dropped = await control.retry_lost_report("담당자", "token", lambda s: s["claimed"])
+            await reader
+            self.assertEqual(snapshot, "saved")
+            self.assertEqual(attempts, [("pz_dialogue", ["token"], False)] * 2)
+            self.assertEqual(dropped, {"state": 1, "completion": 1, "reward": 1, "prompt": 1})
+            self.assertEqual(client.state, {"claimed": True, "later": True})
+            self.assertEqual(client.semantic_logs, [])
+
+        asyncio.run(exercise())
+
     def test_full_combat_uses_actual_client_receive_text_and_pz_log_protocol(self):
         from smoke import Client
 
