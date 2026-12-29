@@ -31,7 +31,8 @@ put secret game- or server-specific settings in secret_settings.py.
 # This is the name of your game. Make it catchy!
 import os
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 _isolated = "PRIMAL_SMOKE_RUN_DIR" in os.environ or (Path(__file__).resolve().parents[3] / ".primal-smoke").exists()
 if _isolated and os.environ.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke":
@@ -117,7 +118,7 @@ except ImportError:
 # Check the effective SQLite target after local overrides, including URI filenames.
 for _db in DATABASES.values():  # noqa: F405
     if _db.get("ENGINE") == "django.db.backends.sqlite3":
-        _name = str(_db.get("OPTIONS", {}).get("database", _db.get("NAME")))
-        _path = Path(unquote(urlsplit(_name).path) if _name.startswith("file:") else _name).resolve()
-        if (_path.parent / ".primal-smoke").exists():
+        _name = os.fsdecode(_db.get("OPTIONS", {}).get("database", _db.get("NAME")))
+        _path = Path(url2pathname(urlsplit(_name).path) if _name.startswith("file:") else _name).resolve()
+        if (_path.parent / ".primal-smoke").exists() or (_path.is_file() and _path.stat().st_nlink != 1):
             raise RuntimeError("일반 설정에서 smoke DB를 사용할 수 없습니다.")

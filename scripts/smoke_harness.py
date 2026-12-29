@@ -54,7 +54,7 @@ def verify_owner(run, env):
             or env.get("PRIMAL_SMOKE_RUN_DIR") != str(run) or not owner
             or content not in ("normal", "probe")
             or env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
-            or any(key.startswith("PRIMAL_DB_") for key in env)
+            or "TEST_DB_PATH" in env or any(key.startswith("PRIMAL_DB_") for key in env)
             or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in (marker, database))):
         raise RuntimeError("소유 경로 또는 격리 설정 불일치")
     stat = database.stat()

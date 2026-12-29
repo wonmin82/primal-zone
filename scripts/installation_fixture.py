@@ -126,6 +126,8 @@ def characters(credentials, create):
 
 
 def history(name):
+    from copy import deepcopy
+
     from django.db import transaction
     from evennia.utils.dbserialize import deserialize
     from typeclasses.explorers import Explorer
@@ -138,12 +140,14 @@ def history(name):
         tower["claimed"] = True
         for started, claimed in ((False, False), (True, False), (True, True)):
             jungle.update(started=started, boss_defeated=True, claimed=claimed)
+            expected = deepcopy(profile["quests"])
+            assert not any(jungle[k] for k in ("watch_marked", "road_marked", "gate_open"))
             character.save_profile(profile)
             saved = deserialize(character.db.profile)
-            assert saved["quests"] == profile["quests"] and not jungle["gate_open"]
+            assert saved["quests"] == profile["quests"] == expected
             for read in (character.profile, character.profile_snapshot):
                 snapshot = read()
-                assert snapshot["quests"] == saved["quests"]
+                assert snapshot["quests"] == expected
                 hint = current_hint(snapshot)
                 if claimed and "probe" in snapshot["quests"]:
                     assert "검사 안내원" in hint

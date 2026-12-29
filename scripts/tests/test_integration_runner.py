@@ -206,9 +206,15 @@ class IntegrationControlTests(unittest.IsolatedAsyncioTestCase):
                     harness.graceful_stop.assert_not_called()
 
     async def test_unapproved_database_replacement_blocks_backup(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / "work/smoke") as directory:
+        parent = ROOT / "work/smoke"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as directory:
             run = Path(directory).resolve()
             harness = self.owned_restore_fixture(run)
+            with patch.dict(harness.env, TEST_DB_PATH="foreign"), patch("integration_e2e.sqlite3.connect") as connect:
+                with self.assertRaisesRegex(RuntimeError, "불일치"):
+                    await restore_restart(harness)
+                connect.assert_not_called()
             foreign = run / "foreign"
             foreign.touch()
             foreign.replace(run / "evennia-smoke.sqlite3")

@@ -576,10 +576,15 @@ else:
             database = owned / "evennia-smoke.sqlite3"
             env = {k: v for k, v in os.environ.items() if not k.startswith(("PRIMAL_DB_", "PRIMAL_SMOKE_"))}
             env.update(DJANGO_SETTINGS_MODULE="server.conf.settings", PYTHONPATH=str(game))
+            alias = root / "alias.sqlite3"
             normal = str(root / "normal")
             for name, options, blocked in ((normal, {}, False), (str(database), {}, True),
+                                           (normal, {"database": os.fsencode(database)}, True),
                                            (normal, {"database": str(database)}, True),
-                                           (normal, {"database": database.as_uri()}, True)):
+                                           (normal, {"database": database.as_uri()}, True),
+                                           (str(alias), {}, True)):
+                if name == str(alias):
+                    alias.hardlink_to(database)
                 db = {"ENGINE": "django.db.backends.sqlite3", "NAME": name, "OPTIONS": options}
                 (conf / "secret_settings.py").write_text(f"SECRET_KEY = 'temporary'\nDATABASES = {{'default': {db!r}}}\n")
                 result = subprocess.run([sys.executable, "-B", "-c", "from django.conf import settings; settings.DATABASES"],
