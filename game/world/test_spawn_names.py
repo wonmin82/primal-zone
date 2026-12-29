@@ -79,3 +79,25 @@ class SpawnNamesTests(TestCase):
         facilities["marker"] = dict(facilities["shared_container"], room="probe", name="시-체")
         result = register((*DECLARATIONS, PROBE), facilities, ITEMS, SHOP_CATALOGS, DOORS)
         self.assertTrue(any("world:corpse" in s and "probe" in s for s in result.issues))
+
+    def test_public_integrity_checks_supplied_facilities_like_registration(self):
+        from world.content.integrity import errors
+
+        for room, name, group in (
+            ("hq_admin_office", "문.", "world:door"),
+            ("grass", "시-체", "world:corpse"),
+            ("hq_lounge", "붕_대", "world:ground_source"),
+            ("hq_lounge", "보-급.칩", "world:ground_source"),
+            ("hq_lounge", "관리실-열쇠", None),
+            ("hq_admin_office", "관리실 문", None),
+        ):
+            with self.subTest(room=room, name=name):
+                marker = dict(INTERACTABLES["shared_container"], room=room, name=name)
+                facilities = {**INTERACTABLES, "marker": marker}
+                registration = register(DECLARATIONS, facilities, ITEMS, SHOP_CATALOGS, DOORS)
+                for issues in (registration.issues, errors(facilities)):
+                    if group is None:
+                        self.assertEqual(issues, [])
+                    else:
+                        self.assertTrue(any(group in s and "INTERACTABLES[marker]" in s
+                                            and name in s for s in issues), issues)

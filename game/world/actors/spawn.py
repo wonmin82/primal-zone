@@ -62,6 +62,8 @@ def _ensure_spawn(spawn, room):
             actor = existing[0]
             if not isinstance(actor, Actor) or actor.actor_id != spawn.actor_id or actor.spawn_id != spawn.id:
                 raise ActorDefinitionError("기존 Spawn의 Actor 정체성이 일치하지 않습니다.")
+            if spawn.actor_id in REGISTRY.fixed:
+                _require_fixed_position(actor, spawn)
             if actor.supports_shared_combat:
                 actor.attributes.remove("suppression")
                 if actor.db.suppressions is None or not actor.db.combatants:
@@ -159,9 +161,26 @@ def managed_spawn(actor, actor_id):
     zone = room.db.zone_id
     if zone not in REGISTRY.rooms or not _unique_tag(room, zone, CATEGORY):
         return None
-    if actor_id in REGISTRY.fixed and zone != spawn.room_id:
+    if actor_id in REGISTRY.fixed and (zone != spawn.room_id or actor.home != room):
         return None
     return spawn
+
+
+def _require_fixed_position(actor, spawn):
+    if managed_spawn(actor, spawn.actor_id) != spawn:
+        raise ActorDefinitionError(f"{spawn.id}: 고정 Actor 정체성 불일치 또는 위치 이탈 (#{actor.pk})")
+
+
+def check_existing_fixed_spawns():
+    """최초 생성은 허용하되 기존 고정 실물은 변경 전에 대조한다."""
+    fixed = {s.id: s for s in content.ACTOR_SPAWNS.values() if s.actor_id in REGISTRY.fixed}
+    existing = ObjectDB.objects.filter(db_tags__db_category="primal_actor_spawn",
+                                       db_tags__db_key__in=fixed).distinct()
+    for actor in existing:
+        tags = actor.tags.get(category="primal_actor_spawn", return_list=True)
+        if len(tags) != 1 or tags[0] not in fixed:
+            raise ActorDefinitionError(f"고정 Actor 관리 태그 불일치: #{actor.pk}")
+        _require_fixed_position(actor, fixed[tags[0]])
 
 
 def audit_registered_spawns():

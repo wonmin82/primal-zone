@@ -181,3 +181,25 @@ class ActorSpawnLifecycleTests(WorldCommandTest):
         impostor.tags.add(spawn.room_id, category=CATEGORY)
         self.assertIsNone(managed_spawn(actor, spawn.actor_id))
         self.assertTrue(audit_registered_spawns())
+
+    def test_displaced_fixed_actor_is_rejected_before_world_writes(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from evennia import search_tag
+        from world.actors.validation import ActorDefinitionError
+        from world.bootstrap import build_world
+
+        self.second.tags.remove(self.extra.id, category="primal_actor_spawn")
+        wrong = self.rooms["jungle_edge"]
+        for identity in ("commander", "jungle_nest:jungle_apex"):
+            spawn = ACTOR_SPAWNS[identity]
+            actor, = search_tag(identity, category="primal_actor_spawn")
+            room = self.rooms[spawn.room_id]
+            actor.location = actor.home = wrong
+            for operation in (build_world, lambda: ensure_spawn(spawn, room)):
+                with self.subTest(identity=identity, operation=operation), CaptureQueriesContext(connection) as sql:
+                    with self.assertRaisesRegex(ActorDefinitionError, "위치 이탈"):
+                        operation()
+                    self.assertEqual((actor.location, actor.home), (wrong, wrong))
+                    self.assertFalse([q for q in sql if q["sql"].split()[0] in {"UPDATE", "INSERT", "DELETE"}])
+            actor.location = actor.home = room

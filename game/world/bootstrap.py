@@ -16,7 +16,11 @@ def get_room(zone_id):
 
 
 def build_world():
-    from world.actors.spawn import audit_registered_spawns, legacy_spawn_issues
+    from world.actors.spawn import (
+        audit_registered_spawns,
+        check_existing_fixed_spawns,
+        legacy_spawn_issues,
+    )
     from world.actors.validation import ActorDefinitionError
     from world.doors import install_doors
     from world.item_runtime import initialize_fresh, maintenance
@@ -28,6 +32,7 @@ def build_world():
         issues = legacy_spawn_issues()
         if issues:
             raise ActorDefinitionError("\n".join(issues))
+        check_existing_fixed_spawns()
         quarantined = validate_managed_exits()
         if not maintenance.get():
             initialize_fresh()

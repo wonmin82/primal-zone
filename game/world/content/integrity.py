@@ -23,7 +23,7 @@ from world.content.environment import EXPOSURES, LIGHT_PROFILES, WEATHER_ZONES, 
 from world.content.facilities import FACILITIES
 from world.content.final_items import BAREHAND_NARRATION
 from world.content.registry import spawn_id
-from world.content.validation import headquarters, policies
+from world.content.validation import headquarters, policies, selection
 from world.content.validation.drops import drop_errors, progression_errors
 from world.content.validation.quests import quest_errors
 from world.content.validation.references import room_reference_errors, service_errors
@@ -115,6 +115,7 @@ def errors(interactables):
     issues.extend(progression_errors(QUESTS, SHOP_CATALOGS, ITEMS, interactables))
     issues.extend(quest_errors(QUESTS, ROOMS, ENEMIES, interactables, registry=REGISTRY))
     issues.extend(service_errors(interactables, ROOMS, SHOP_CATALOGS))
+    issues.extend(selection.errors(REGISTRY, interactables, ITEMS, DOORS))
     issues.extend(room_reference_errors(ROOMS, interactables, ITEMS, FACILITIES))
     if type(SALVAGE_CREDIT_RATE) is not int or SALVAGE_CREDIT_RATE <= 0:
         issues.append("회수부품 정산율은 양의 정수여야 합니다.")
