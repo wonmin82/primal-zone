@@ -142,7 +142,7 @@ def service_errors(interactables, rooms, shops):
     return issues
 
 
-def facility_errors(facilities):
+def facility_errors(facilities, *, registration=False):
     issues = []
     if "outpost_power" not in facilities:
         issues.append("FACILITIES[outpost_power]: 필수 전원 누락, 초기 상태 검사 생략")
@@ -150,7 +150,8 @@ def facility_errors(facilities):
         if not isinstance(identity, str) or not identity.strip() or not isinstance(definition, dict):
             issues.append(f"{identity}: 시설 상태 정의가 유효하지 않습니다.")
         elif type(definition.get("default")) is not bool:
-            issues.append(f"FACILITIES[{identity}].default: 시설 기본 상태는 참/거짓이어야 합니다.")
+            path = f"FACILITIES[{identity}].default" if registration else identity
+            issues.append(f"{path}: 시설 기본 상태는 참/거짓이어야 합니다.")
     return issues
 
 

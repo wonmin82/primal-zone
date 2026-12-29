@@ -135,7 +135,7 @@ drop_data.OUTPOST["sentinel"]["firearms"]["guard_carbine"] = ("mag_9_standard", 
 """
         output = self.command(invalid)
         self.assertEqual(output, self.command(invalid))
-        for reason in ("Position Hint", "시설 기본", "폐지", "충돌", "북돋", "첫 started", "빈 후보", "LOOT.missing",
+        for reason in ("Position Hint", "FACILITIES[outpost_power].default: 시설 기본", "폐지", "충돌", "북돋", "첫 started", "빈 후보", "LOOT.missing",
                        "최소 ≤ 최대", "탄창 불일치", "deep_jungle/requires", "생략"):
             self.assertIn(reason, output)
 

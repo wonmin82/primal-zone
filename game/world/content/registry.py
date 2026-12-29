@@ -121,7 +121,7 @@ def register(declarations, interactables, items, shops, doors):
     issues.extend(elevator_errors(index.rooms, index.regions))
     issues.extend(item_field_errors(items))
     issues.extend(alias_errors(items))
-    issues.extend(facility_errors(FACILITIES))
+    issues.extend(facility_errors(FACILITIES, registration=True))
     issues.extend(service_errors(interactables, index.rooms, shops))
     issues.extend(room_reference_errors(index.rooms, interactables, items, FACILITIES))
     issues.extend(acquisition.errors(items, shops, index.loot, index.quests))
