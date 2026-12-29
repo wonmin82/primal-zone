@@ -127,8 +127,19 @@ class SemanticTextTests(WorldCommandTest):
         # 보급·무기·장비 상점의 각 매입 분류 및 정산·보관에 필요한 실물을 갖춘다.
         for identity in ("bandage", "cutting_machete", "reinforced_vest", "scrap"):
             api.create_item(identity, location_kind="inventory", owner_object=self.char1)
-        for room in self.rooms.values():
+        for zone, room in self.rooms.items():
             self.char1.location = room
+            if zone == "generator":
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(
+                    started=True, record_read=True, claimed=False))
+                api.create_item("generator_repair_part", quantity=3, location_kind="inventory", owner_object=self.char1)
+            if zone in ("jungle_watch", "jungle_road", "jungle_grove"):
+                gate = zone == "jungle_grove"
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
+                self.char1.change(lambda p: p["quests"]["deep_jungle"].update(
+                    started=True, watch_marked=gate, road_marked=gate))
+                if gate:
+                    api.create_item("jungle_cell", location_kind="inventory", owner_object=self.char1)
             for obj in action_objects(room):
                 output = obj.return_appearance(self.char1)
                 if isinstance(obj, Container):

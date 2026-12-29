@@ -175,6 +175,9 @@ class ShopTests(WorldCommandTest):
                                ("infirmary", {"회복"}), ("recovery_room", {"휴식", "닫아"}), ("survival_training_room", {"체질 +1 배분"}), ("salvage_office", {"환율", "봐"}),
                                ("dock", {"말 걸기"}), ("office", {"조사"}), ("generator", {"수리"})):
             self.char1.location = self.rooms[zone]
+            if zone == "generator":
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(started=True, record_read=True))
+                self.char1.change(lambda p: p["inventory"].update(generator_repair_part=3))
             if zone == "infirmary":
                 self.char1.change(lambda p: p.update(hp=1))
                 from world import rules

@@ -164,10 +164,19 @@ def _dialogue_errors(registry, assignments, quests, rooms):
         topics = quest_intents(dialogue, identity, credential) if identity else (GREETING,)
         yield from intent_errors(target, topics)
         keywords = {item.keyword for item in topics}
-        for field in ("mission", "region"):
-            for word in re.findall(r"〈([^〉]*)〉", dialogue.get(field, "")):
+        lines = [(f"{source}/{field}", dialogue.get(field)) for field in ("mission", "region")]
+        if identity:
+            quest = quests[identity]
+            lines.append((f"quests/{identity}/name", quest.get("name")))
+            hints = quest.get("hints")
+            if isinstance(hints, (tuple, list)):
+                lines.extend((f"quests/{identity}/hints/{i}", hint) for i, hint in enumerate(hints))
+        for path, line in lines:
+            if not _text(line):
+                continue
+            for word in re.findall(r"〈([^〉]*)〉", line):
                 if word not in keywords:
-                    yield f"{source}/{field}: 미지원 대화 키워드 〈{word}〉"
+                    yield f"{path}: 미지원 대화 키워드 〈{word}〉"
         zone = registry.spawns[spawn_id].room_id
         hints = rooms[zone].get("hints", ())
         if isinstance(hints, (list, tuple)):

@@ -406,6 +406,64 @@ class RoomNpcActionsTests(NativeItemTest, WorldCommandTest):
         self.assertIn("복구 절차", self.raw("정비기록 조사"))
         self.assertTrue(self.char1.profile()["quests"]["radio_tower"]["record_read"])
 
+    def facility_controls(self, identity, expected):
+        from world.actions.presentation import provider_controls
+
+        provider = search_tag(identity, category="primal_interactable")[0]
+        self.char1.location = provider.location
+        controls = provider_controls(self.char1, provider)
+        self.assertEqual([row["label"] for row in controls], expected, identity)
+        commands = [part["text"] for part in provider.return_appearance(self.char1).segments
+                    if part["role"] == "command"]
+        self.assertEqual(commands, expected, identity)
+        return controls
+
+    def test_repair_requires_acceptance_record_and_three_parts(self):
+        from tests.action_control_fixture import execute_control
+
+        self.create("generator_repair_part", quantity=3)
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(record_read=True))
+        self.facility_controls("generator", [])
+        self.raw("발전기 수리")
+        self.assertEqual(self.char1.profile()["inventory"]["generator_repair_part"], 3)
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(started=True, record_read=False))
+        self.facility_controls("generator", [])
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(record_read=True))
+        control, = self.facility_controls("generator", ["수리"])
+        self.char1.change(lambda p: rules.consume(p, "generator_repair_part", operation="submit"))
+        self.facility_controls("generator", [])
+        execute_control(self, control)
+        before = self.char1.profile_snapshot()
+        self.assertFalse(before["quests"]["radio_tower"]["generator_fixed"])
+        self.assertEqual(before["inventory"]["generator_repair_part"], 2)
+        self.char1.change(lambda p: rules.add_item(p, "generator_repair_part"))
+        control, = self.facility_controls("generator", ["수리"])
+        self.assertIn("경험치 50", execute_control(self, control))
+        after = self.char1.profile_snapshot()
+        self.assertTrue(after["quests"]["radio_tower"]["generator_fixed"])
+        self.assertNotIn("generator_repair_part", after["inventory"])
+        self.assertEqual(after["xp"] - before["xp"], 50)
+        self.facility_controls("generator", [])
+
+    def test_jungle_controls_and_descriptions_follow_real_submissions(self):
+        from tests.action_control_fixture import execute_control
+
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
+        for identity in ("watch_marker", "water_marker", "signal_device"):
+            self.facility_controls(identity, [])
+        self.char1.change(lambda p: p["quests"]["deep_jungle"].update(started=True))
+        for identity, flag in (("water_marker", "road_marked"), ("watch_marker", "watch_marked"),
+                               ("signal_device", "gate_open")):
+            if identity != "signal_device":
+                self.facility_controls("signal_device", [])
+            control, = self.facility_controls(identity, ["조사"])
+            execute_control(self, control)
+            profile = self.char1.profile_snapshot()
+            self.assertTrue(profile["quests"]["deep_jungle"][flag])
+            self.assertEqual(profile["inventory"].get("jungle_cell", 0), int(identity != "signal_device"))
+            self.facility_controls(identity, [])
+        self.facility_controls("water_marker", [])
+
     def test_marker_controls_and_hint_follow_personal_eligibility(self):
         from world.actions.presentation import provider_controls
         from world.observation import context_for

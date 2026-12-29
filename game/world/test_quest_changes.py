@@ -327,6 +327,17 @@ class Decisions(TestCase):
                         self.assertIn(f"guide/{field}", str(issues))
                         self.assertIn(word, str(issues))
 
+    def test_t28_greeting_and_progress_validate_embedded_topics(self):
+        self.prepare()
+        self.data["name"] = "〈임무〉"
+        self.data["hints"] = ("〈수락〉", "조사", "처치", "〈보고〉", "완료")
+        self.register().require_valid()
+        self.data["name"] = "〈미등록후속〉"
+        self.data["hints"] = ("수락", "〈출입증〉", "처치", "보고", "〈재발급〉을 요청하세요.")
+        issues = self.register().issues
+        for path, word in (("name", "미등록후속"), ("hints/1", "출입증"), ("hints/4", "재발급")):
+            self.assertTrue(any(f"quests/extra/{path}:" in issue and word in issue for issue in issues), issues)
+
     def test_t28_mission_role_without_assignment_only_offers_greeting(self):
         self.prepare()
         guest = replace(self.extra.actors[0], id="guest", name="방문 안내원")
