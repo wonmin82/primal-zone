@@ -6,10 +6,9 @@ from dataclasses import dataclass
 from functools import cache
 from types import MappingProxyType
 
-from world.content import OPPOSITE_DIRECTIONS, REGIONS, ROOM_REGION, ROOMS
-from world.content.directions import PLANAR_DIRECTIONS
+from world.content.directions import OPPOSITE_DIRECTIONS, PLANAR_DIRECTIONS
 from world.map_layout import LayoutUnrepresentable, MapDeclarationInvalid, layout, validate_route
-from world.targets import normalized
+from world.selection_numbers.keys import normalized
 
 RESERVED_ARGUMENTS = frozenset({"근처", "전체", "목록", "중심", "ascii", "도움", "도움말"})
 
@@ -233,6 +232,8 @@ def build_catalog(rooms, regions, room_region):
 @cache
 def catalog():
     """배포와 함께 바뀌는 정적 콘텐츠의 분류만 프로세스에서 재사용한다."""
+    from world.content import REGIONS, ROOM_REGION, ROOMS
+
     return build_catalog(ROOMS, REGIONS, ROOM_REGION)
 
 

@@ -26,6 +26,9 @@ class CommandTests(TestCase):
             shutil.copy(Path(__file__).resolve().parents[2] / "scripts/dev.py", root / "scripts")
             content = game / "world/__init__.py"
             if probe:
+                base = game / "world/content/probe.py"
+                base.rename(base.with_name("probe_base.py"))
+                shutil.copy(Path(__file__).parents[1] / "tests/installation_probe.py", base)
                 with content.open("a", encoding="utf8") as stream:
                     stream.write("\nfrom world.content_selection import select_probe\nselect_probe()\n")
             init = game / "world/content/__init__.py"
@@ -53,11 +56,18 @@ runpy.run_path("scripts/dev.py", run_name="__main__")
             self.assertIn(size, output)
             self.assertIn("복구 1건", output)
 
+    def test_probe_gate(self):
+        output = self.command('DECLARATIONS[-1].metadata.pop("requires")', probe=True)
+        self.assertIn("probe/probe 지역 조기 접근", output)
+
     def test_diagnostics(self):
         invalid = """
+from world.content.facilities import FACILITIES
+FACILITIES["outpost_power"]["default"] = 1
 room = STARTER_ROOMS["grass"]
+room["map"] = {"layout": {"position": {"relative_to": "nowhere", "offset": [1, 0]}}}
 room["blocked_exits"] = {"ㅂ": "폐쇄", "n": "폐쇄", "북돋": "폐쇄"}
-STARTER_ROOMS["support_1f_c"] = dict(room)
+STARTER_ROOMS["support_1f_c"] = dict(room, name="폐지 방")
 quest_data.JUNGLE["deep_jungle"]["requires"] = ("radio_tower",)
 q = quest_data.OUTPOST["radio_tower"]
 q["steps"] = q["steps"][1:]
@@ -68,9 +78,36 @@ drop_data.OUTPOST["sentinel"]["firearms"]["guard_carbine"] = ("mag_9_standard", 
 """
         output = self.command(invalid)
         self.assertEqual(output, self.command(invalid))
-        for reason in ("폐지", "충돌", "북돋", "첫 started", "빈 후보", "LOOT.missing",
+        for reason in ("Position Hint", "시설 기본", "폐지", "충돌", "북돋", "첫 started", "빈 후보", "LOOT.missing",
                        "최소 ≤ 최대", "탄창 불일치", "deep_jungle/requires", "생략"):
             self.assertIn(reason, output)
+
+    def test_independent_field_diagnostics(self):
+        invalid = """
+from world.content.facilities import FACILITIES
+del FACILITIES["outpost_power"]
+for zone in ("office", "generator"):
+    STARTER_ROOMS[zone]["facility_lights"] = []
+STARTER_ROOMS["dock"]["access"] = None
+ITEMS["water"].update(aliases=None, light_source="bright", power_source=42)
+ITEMS["field_ration"]["aliases"] = "alias"
+ITEMS["bandage"]["aliases"] = ["", 123]
+ITEMS["battery"]["aliases"] = {}
+del HEADQUARTERS_ROOMS["outpost_equipment"]["access"]
+del HEADQUARTERS_ROOMS["outpost_weapon"]["access"]
+HEADQUARTERS_ROOMS["reserved_equipment"]["access"]["credential"] = "outpost_supply_pass"
+HEADQUARTERS_ROOMS["reserved_weapon"]["access"]["available"] = True
+"""
+        output = self.command(invalid)
+        self.assertEqual(output, self.command(invalid))
+        for part in ("dock.access", "FACILITIES[outpost_power]", "ITEMS[water].aliases: NoneType",
+                     "ITEMS[water].light_source", "ITEMS[water].power_source",
+                     "ITEMS[field_ration].aliases: str", "ITEMS[battery].aliases: dict",
+                     "ITEMS[bandage].aliases[0]: 빈 문자열", "ITEMS[bandage].aliases[1]: int",
+                     "outpost_equipment].access", "outpost_weapon].access",
+                     "reserved_equipment].access.credential: special_supply_pass",
+                     "reserved_weapon].access.available: False", "생략"):
+            self.assertIn(part, output)
 
     def test_drop_channels(self):
         for row, path in (
@@ -119,6 +156,44 @@ class PathTests(TestCase):
             content_check.check()
         with self.assertRaisesRegex(ValueError, "미완료 2/2 상한.*경로 staging_room"):
             content_check.check(limit=2)
+
+    def test_milestones(self):
+        for zone, quest, why in (("wreck", TOWER, "수락 전 조사"), ("office", TOWER, "수락 전 조사"),
+                                  ("jungle_watch", JUNGLE, "첫 보고 직후"), ("jungle_road", JUNGLE, "첫 보고 직후")):
+            with patch.dict(ROOMS[zone], requires=dict(quest=quest, flag="started", message="닫힘")):
+                self.assertIn(why, str(self.graph().issues))
+
+    def test_facility_routes(self):
+        for zone in ("outpost_equipment", "outpost_weapon", "reserved_equipment", "reserved_weapon"):
+            with patch.dict(ROOMS[zone], access={}):
+                self.assertIn(f"{zone} 출입 제한 우회", str(self.graph().issues))
+        with patch.dict(ROOMS["outpost_weapon"], requires=dict(quest=JUNGLE, flag="claimed")):
+            self.assertIn("보고 후 outpost_supply_pass 출입 불가 outpost_weapon", self.graph().issues)
+
+    def test_repair_requires_reentry(self):
+        original = Graph.transitions
+
+        def no_reentry(graph, state):
+            for label, dest in original(graph, state):
+                if dest.room == "generator" and state.room != dest.room and (TOWER, "generator_fixed") in state.flags:
+                    continue
+                yield label, dest
+
+        with patch.object(Graph, "transitions", no_reentry):
+            self.assertIn("수리 후 재진입 불가 generator", self.graph().issues)
+
+    def test_battery_before_saturation(self):
+        from world import rules
+
+        original = rules._jungle
+
+        def doubled(flag, state, bag):
+            if flag == "road_marked" and state[flag] and not state["gate_open"] and not bag.get("jungle_cell"):
+                return rules.QuestChange(flag=flag, give=(("jungle_cell", 2),))
+            return original(flag, state, bag)
+
+        with patch.object(rules, "_jungle", doubled), self.assertRaisesRegex(ValueError, "지급량 오류"):
+            content_check.check()
 
     def test_shortcuts(self):
         with patch.dict(ROOMS["grass"]["exits"], 서="jungle_road"), patch.dict(ROOMS["jungle_road"]["exits"], 동="grass"):

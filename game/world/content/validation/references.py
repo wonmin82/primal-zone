@@ -60,7 +60,7 @@ def room_reference_errors(rooms, interactables, items, facilities):
             if not isinstance(options, (list, tuple)) or hint[field] not in options:
                 issues.append(f"{path}.{field}: {label} 대상이 {hint[field]}을 지원하지 않습니다.")
         access = room.get("access")
-        if access is not None:
+        if "access" in room:
             if not isinstance(access, Mapping):
                 issues.append(f"{zone}.access: 사전이 아니므로 출입증 검사 생략")
                 continue
@@ -129,3 +129,44 @@ def service_errors(interactables, rooms, shops):
         if row.get("typeclass") != role or row.get("actions") not in (actions, list(actions)):
             issues.append(f"{identity}: {role} 행동 정의가 올바르지 않습니다.")
     return issues
+
+
+def facility_errors(facilities):
+    issues = []
+    if "outpost_power" not in facilities:
+        issues.append("FACILITIES[outpost_power]: 필수 전원 누락, 초기 상태 검사 생략")
+    for identity, definition in facilities.items():
+        if not isinstance(identity, str) or not identity.strip() or not isinstance(definition, dict):
+            issues.append(f"{identity}: 시설 상태 정의가 유효하지 않습니다.")
+        elif type(definition.get("default")) is not bool:
+            issues.append(f"FACILITIES[{identity}].default: 시설 기본 상태는 참/거짓이어야 합니다.")
+    return issues
+
+
+def item_field_errors(items):
+    def positive(value):
+        return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
+
+    for key, data in items.items():
+        if not isinstance(data, Mapping):
+            continue
+        path = f"ITEMS[{key}]"
+        aliases = data.get("aliases", ())
+        if not isinstance(aliases, (tuple, list)):
+            yield f"{path}.aliases: {type(aliases).__name__} 대신 목록 필요, 별칭 비교 생략"
+        else:
+            for index, alias in enumerate(aliases):
+                if not _text(alias):
+                    reason = "빈 문자열" if isinstance(alias, str) else type(alias).__name__
+                    yield f"{path}.aliases[{index}]: {reason} 별칭 비교 생략"
+        if "power_source" in data:
+            source = data["power_source"]
+            if (not isinstance(source, Mapping) or not _text(source.get("type"))
+                    or not positive(source.get("capacity_seconds"))):
+                yield f"{path}.power_source: 전원 정의가 유효하지 않습니다."
+        if "light_source" in data:
+            light = data["light_source"]
+            if (not isinstance(light, Mapping) or not positive(light.get("strength"))
+                    or type(light.get("range")) is not int or light["range"] < 0
+                    or not _text(light.get("power_type"))):
+                yield f"{path}.light_source: 광원 정의가 유효하지 않습니다."

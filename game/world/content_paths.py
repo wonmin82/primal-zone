@@ -4,9 +4,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 from world import quests, rules
-from world.content import INTERACTABLES, QUESTS, REGISTRY, ROOM_REGION, ROOMS
+from world.content import DECLARATIONS, INTERACTABLES, QUESTS, REGISTRY, ROOM_REGION, ROOMS
 from world.content.doors import DOORS
 from world.content.facilities import FACILITIES
+from world.content.validation.headquarters import SUPPLY_ACCESS
 from world.content_check import DEFAULT_LIMIT
 from world.navigation import entry_block
 
@@ -14,7 +15,7 @@ TOWER = "radio_tower"
 JUNGLE = "deep_jungle"
 CELL = "jungle_cell"
 LANDINGS = ("staging_room", "dock", "infirmary", "support_roof")
-CLOSED = ("reserved_equipment", "reserved_weapon")
+CLOSED = tuple(zone for zone, (_, opened) in SUPPLY_ACCESS.items() if not opened)
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,13 @@ def protections():
     for zone in ROOMS:
         if ROOM_REGION[zone] == JUNGLE:
             required[zone].append((TOWER, "claimed", "지역"))
+    for region in DECLARATIONS:
+        if region.id in ("headquarters", "outpost", JUNGLE):
+            continue
+        for quest, data in region.quests.items():
+            if (prerequisite := data.get("requires")) and prerequisite[0] not in region.quests:
+                for zone in region.rooms:
+                    required[zone].append((*prerequisite, f"{region.id}/{quest} 지역"))
     for zone in ("jungle_gate", "jungle_nest"):
         required[zone].append((JUNGLE, "gate_open", "보호 장소"))
     required["ridge"].append((TOWER, "generator_fixed", "보호 장소"))
@@ -158,6 +166,11 @@ class Graph:
             change = rules.quest_change(profile, quest, verb, target, eligible=True,
                                         powered=state.power, owned=bag)
             if change.allowed:
+                if quest == JUNGLE and verb == "inspect":
+                    if target.definition == "water_marker" and change.give != ((CELL, 1),):
+                        self.fail(f"{label} 전지 지급량 오류 {change.give}", state)
+                    if target.definition == "signal_device" and change.submit != ((CELL, 1),):
+                        self.fail(f"{label} 전지 소비량 오류 {change.submit}", state)
                 yield label, state.apply(quest, change, self.caps)
             elif (quest, "claimed") not in state.flags:
                 self.blocked[state].append(f"{label} {change.reason}")
@@ -167,6 +180,10 @@ class Graph:
         queue = [start]
         self.parents[start] = None
         for state in queue:
+            if state.room in SUPPLY_ACCESS:
+                key, opened = SUPPLY_ACCESS[state.room]
+                if not opened or not dict(state.bag).get(key):
+                    self.fail(f"{state.room} 출입 제한 우회 {key}", state)
             for quest, flag, source in guards[state.room]:
                 if (quest, flag) not in state.flags:
                     self.fail(f"{REGISTRY.sources['room', state.room]} {source} 조기 접근 {quest}.{flag}", state)
@@ -218,6 +235,26 @@ class Graph:
                 for reason in reasons:
                     if f"→{room} " in reason:
                         self.fail(f"차단 {reason}", state)
+        # Milestones are independent of eventual completion and hint order.
+        initial = next(iter(self.parents))
+        for target in ("maintenance_log", "supply_cache"):
+            if not any((TOWER, "started") not in prev.flags and label == f"{TOWER}.inspect/{target}"
+                       for edges in self.reverse.values() for prev, label in edges):
+                self.fail(f"수락 전 조사 불가 {target}/{facility(target).room}", initial)
+        generator = facility("generator").room
+        if not any(s.room == generator and (TOWER, "generator_fixed") in s.flags
+                   and any(prev.room != generator for prev, _ in edges)
+                   for s, edges in self.reverse.items()):
+            self.fail(f"수리 후 재진입 불가 {generator}", initial)
+        for reported, incoming in self.reverse.items():
+            if not any(label == f"{TOWER}.report/commander" for _, label in incoming):
+                continue
+            for zone, (credential, opened) in SUPPLY_ACCESS.items():
+                if opened and replace(reported, room=zone) not in self.parents:
+                    self.fail(f"보고 후 {credential} 출입 불가 {zone}", reported)
+            for zone in ("jungle_edge", "jungle_road", "jungle_watch"):
+                if replace(reported, room=zone) not in self.parents:
+                    self.fail(f"첫 보고 직후 진입 불가 {zone}", reported)
         for first, second in (("road_marked", "watch_marker"), ("watch_marked", "water_marker")):
             if not any((JUNGLE, first) in prev.flags and label == f"{JUNGLE}.inspect/{second}"
                        for edges in self.reverse.values() for prev, label in edges):
@@ -250,13 +287,15 @@ def recovery(graph):
     if not trial.explore(lost):
         return trial
     trial.verify(normal=False)
+    acquired = False
     for state, edges in trial.reverse.items():
         if state.room == water.room and any(label == "deep_jungle.inspect/water_marker" for _, label in edges):
+            acquired = True
             repeat = rules.quest_change(state.profile(), JUNGLE, "inspect", water)
             if dict(state.bag).get(CELL) != 1 or repeat.allowed:
                 trial.fail("전지 재획득·중복 지급 오류", state)
     done = next((s for s in trial.parents if s.room == "dock" and (JUNGLE, "claimed") in s.flags
                  and (JUNGLE, "gate_open") in s.flags and CELL not in dict(s.bag)), None)
-    if not done:
+    if not acquired or not done:
         trial.fail("전지 복구 후 보고·귀로 실패", lost)
     return trial

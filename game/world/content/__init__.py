@@ -53,12 +53,9 @@ def declarations(selection):
         ),
     }
     if "probe" in selection:
-        from dataclasses import replace
-
         from .probe import PROBE
-        from .schema import Link
 
-        available["probe"] = replace(PROBE, links=(Link("grass", "서", "probe"),))
+        available["probe"] = PROBE
     return tuple(available[key] for key in selection)
 
 

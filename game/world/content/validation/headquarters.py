@@ -3,6 +3,13 @@
 from ..directions import OPPOSITE_DIRECTIONS
 from ..headquarters import ELEVATOR_ROOM, HQ_LANDINGS, ROOF_ROOMS, ROOF_SIDES
 
+SUPPLY_ACCESS = {
+    "outpost_equipment": ("outpost_supply_pass", True),
+    "outpost_weapon": ("outpost_supply_pass", True),
+    "reserved_equipment": ("special_supply_pass", False),
+    "reserved_weapon": ("special_supply_pass", False),
+}
+
 
 def _outgoing(rooms):
     for zone, room in rooms.items():
@@ -57,6 +64,15 @@ def headquarters_errors(rooms, regions):
         if index:
             expected[stairs]["아래"] = HQ_LANDINGS[index - 1][2]
     issues = []
+    for zone, (credential, available) in SUPPLY_ACCESS.items():
+        access = rooms.get(zone, {}).get("access")
+        if not isinstance(access, dict):
+            issues.append(f"headquarters.room[{zone}].access: 필수 출입 조건 누락 또는 형식 오류")
+            continue
+        if access.get("credential") != credential:
+            issues.append(f"headquarters.room[{zone}].access.credential: {credential} 필요")
+        if access.get("available") is not available:
+            issues.append(f"headquarters.room[{zone}].access.available: {available} 필요")
     for zone in sorted(ROOF_ROOMS):
         room = rooms.get(zone, {})
         if zone not in regions.get("headquarters", {}).get("rooms", ()) or room.get("safe") is not True or room.get("enemies") != []:
