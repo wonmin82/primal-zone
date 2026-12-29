@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -393,6 +394,11 @@ def finish(harness, owner, success):
         print("실패 자료 보존", harness.run_dir, flush=True)
 
 
+def web_driver():
+    # Execute the source file even if an earlier attempt cached the module.
+    return runpy.run_path(str(SNAPSHOT.with_name("trial_web.py")))["run_web"]
+
+
 async def exercise(source, path):
     fork = Harness("full")
     owner, success = None, False
@@ -406,7 +412,7 @@ async def exercise(source, path):
         else:
             import tempfile
 
-            from trial_web import run_web
+            run_web = web_driver()
 
             with tempfile.TemporaryDirectory() as cache:
                 fork.env.pop("PYTHONDONTWRITEBYTECODE", None)

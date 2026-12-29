@@ -37,6 +37,7 @@ def snapshot():
     from world.bootstrap import get_room
     from world.content import QUESTS, REGIONS, ROOMS
     from world.content_selection import selected_regions
+    from world.selection_numbers import keys
     from world.selection_numbers.models import NumberScope
     from world.world_format import WorldFormat
 
@@ -62,14 +63,15 @@ def snapshot():
         managed = ObjectDB.objects.filter(db_tags__db_category__in=(
             "primal_zone_room", "primal_zone_exit", "primal_actor_spawn", "primal_interactable"))
         # Corpses and dropped loot age normally across shutdown.
-        scopes = NumberScope.objects.filter(group_id__startswith="actor:")
+        scopes = (NumberScope.objects.exclude(group_id__in=(keys.CORPSE[0], keys.ground_source("")[0]))
+                  .exclude(scope_id__startswith="corpse_loot:").exclude(scope_id__startswith="ground:"))
         group = scopes.get(scope_id=f"room:{get_room('trial_gallery').pk}", group_id="actor:scavenger")
         assert sorted(group.members.values_list("number", flat=True)) == [1, 2] and group.next_number == 3
         return {
             "world": marker.db.world_id, "players": players,
             "objects": sorted(managed.values_list("pk", "db_tags__db_key", "db_typeclass_path")),
             "numbers": sorted(scopes.values_list("scope_id", "group_id", "next_number",
-                                                "members__identity", "members__number")),
+                                                "members__kind", "members__identity", "members__number")),
         }
 
 

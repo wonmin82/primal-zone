@@ -28,6 +28,20 @@ class OwnedDatabaseTests(unittest.TestCase):
                 self.assertRegex(result.stderr, "최적화 모드|검사에는 assert가 필요합니다")
                 self.assertFalse(list(Path(directory).iterdir()))
 
+    def test_web_retry_reads_current_driver_even_with_cached_module(self):
+        import asyncio
+
+        import trial_solo
+
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Path(directory) / "trial_web.py"
+            with (patch.object(trial_solo, "SNAPSHOT", driver.with_name("trial_snapshot.py")),
+                  patch.dict(sys.modules, {"trial_web": Mock()})):
+                for revision in ("first", "later"):
+                    driver.write_text(f"async def run_web(): return {revision!r}\n", encoding="utf-8")
+                    os.utime(driver, (1700000000, 1700000000))
+                    self.assertEqual(asyncio.run(trial_solo.web_driver()()), revision)
+
     def test_interactive_requires_last_attempt_to_pass(self):
         import asyncio
         from unittest.mock import AsyncMock

@@ -8,6 +8,7 @@ from world import credential_service, item_inventory, navigation, rules
 from world.actors import spawn
 from world.bootstrap import CATEGORY
 from world.content import ENEMIES, QUESTS, REGISTRY, ROOMS
+from world.content.trial import GUARD
 from world.item_entities.models import ItemRuntime
 from world.item_runtime import VERSION
 from world.loot_service import loot_snapshot
@@ -41,6 +42,11 @@ class TrialCases(NativeItemTest):
         self.assertEqual((len(ROOMS), len(ENEMIES), len(QUESTS), len(catalog().sheets)), (70, 9, 3, 9))
         self.assertEqual(sum(len(row["exits"]) for row in ROOMS.values()), 150)
         self.assertEqual(REGISTRY.npc_links["trial_guide"], "trial_entry:guide")
+        self.assertEqual(GUARD.defaults, {"state": "alive", "combat_state": {"hp": 24}})
+        self.assertEqual(GUARD.profiles["combat"], {
+            "hp": 24, "attack": 5, "defense": 0, "combat_mode": "public",
+            "xp": 22, "currency": 8, "boss": True, "boss_quest": "trial",
+        })
         atlas = catalog()
         sheet = atlas.sheets["trial"]
         edges = [(src, d, dst) for src in sheet.rooms for d, dst in ROOMS[src]["exits"].items()
@@ -81,16 +87,20 @@ class TrialCases(NativeItemTest):
         self.assertEqual([(p["xp"], p["kills"]) for p in states], [(11 * count, count)] * 2)
         self.assertEqual(len(room_loot(self.boss.location)), count)
 
+    def check_loot(self, snapshot, now):
+        self.assertEqual(sum(row.quantity for row in snapshot.entries), 8)
+        self.assertTrue(snapshot.native)
+        self.assertEqual({row.reserved_player: row.quantity for row in snapshot.entries},
+                         {p.pk: 4 for p in self.players})
+        self.assertTrue(all(row.kind == "currency" and row.protection_until > now for row in snapshot.entries))
+
     def test_mixed_participation(self):
         self.char2.change(lambda p: p["quests"]["trial"].update(started=True))
         self.kill(105)
         self.settled([False, False], 1)
         corpse, = room_loot(self.room1)
         first = loot_snapshot(corpse)
-        self.assertTrue(first.native)
-        self.assertEqual({row.reserved_player: row.quantity for row in first.entries},
-                         {p.pk: 4 for p in self.players})
-        self.assertTrue(all(row.kind == "currency" and row.protection_until > 106 for row in first.entries))
+        self.check_loot(first, 106)
         self.char1.change(lambda p: p["quests"]["trial"].update(started=True, inspected=True))
         before = self.atomic_state()
         self.boss.finish_death(self.char1, now=106, rng=Random(1))
@@ -108,6 +118,14 @@ class TrialCases(NativeItemTest):
         self.kill(155)
         self.assertNotEqual(generation, self.boss.db.combat_generation)
         self.settled([True, False], 2)
+        second, = [item for item in room_loot(self.room1) if item.pk != corpse.pk]
+        new_loot = loot_snapshot(second)
+        self.check_loot(new_loot, 156)
+        before = self.atomic_state()
+        self.boss.finish_death(self.char1, now=156, rng=Random(1))
+        self.settled([True, False], 2)
+        self.assertEqual(self.atomic_state(), before)
+        self.assertEqual(loot_snapshot(second), new_loot)
 
     def test_displaced_guard(self):
         for player in self.players:
