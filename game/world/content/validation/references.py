@@ -36,9 +36,9 @@ def room_reference_errors(rooms, interactables, items, facilities):
             always_on = light.get("always_on") is True and "power" not in light
             powered = _text(power) and power in facilities and "always_on" not in light
             if not isinstance(strength, Real) or isinstance(strength, bool) or not isfinite(strength) or strength <= 0:
-                issues.append(f"{path}.strength: 양의 유한수 필요")
+                issues.append(f"{path}.strength: 시설 조명 세기는 양의 유한수여야 합니다.")
             if not (always_on or powered):
-                issues.append(f"{path}.power: 상시 조명 또는 등록된 전원 필요")
+                issues.append(f"{path}.power: 시설 조명은 상시 조명 또는 등록된 전원 중 하나가 필요합니다.")
         for path, hint in _rows(zone, room, "hints", issues):
             if set(hint) == {"text"}:
                 if not _text(hint["text"]):

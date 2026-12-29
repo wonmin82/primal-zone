@@ -61,6 +61,16 @@ class RegistryReviewTests(TestCase):
                 for path in ("grass.hints[0].target", "grass.facility_lights[0]", "grass.access.credential"):
                     self.assertTrue(any(path in s and "생략" in s for s in issues), issues)
 
+    def test_light_diagnostics_keep_field_path_and_category(self):
+        regions = deepcopy(DECLARATIONS)
+        lights = [{"always_on": True, "strength": 0}, {"power": "unknown", "strength": 4}]
+        regions[1].rooms["office"]["facility_lights"] = lights
+        with patch.dict(ROOMS["office"], facility_lights=lights):
+            for issues in (registered(regions), errors(content_targets())):
+                for field in ("[0].strength", "[1].power"):
+                    self.assertTrue(any(f"office.facility_lights{field}" in issue and "시설 조명" in issue
+                                        for issue in issues), issues)
+
     def test_unrelated_exit_error_does_not_hide_roof_policy(self):
         regions = deepcopy(DECLARATIONS)
         regions[0].rooms["support_roof"]["safe"] = False
