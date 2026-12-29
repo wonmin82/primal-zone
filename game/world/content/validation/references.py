@@ -84,6 +84,12 @@ def service_errors(interactables, rooms, shops):
         if not isinstance(row, Mapping):
             issues.append(f"{path}: 시설 형식 오류, 배치 검사 생략")
             continue
+        if not _text(row.get("name")):
+            issues.append(f"{path}.name: 필수 이름 누락 또는 형식 오류")
+        if "aliases" not in row:
+            issues.append(f"{path}.aliases: 필수 별칭 목록 누락")
+        else:
+            issues.extend(_alias_shape(path, row["aliases"]))
         valid[identity] = row
         zone = row.get("room")
         if not _text(zone) or zone not in rooms:
@@ -143,6 +149,16 @@ def facility_errors(facilities):
     return issues
 
 
+def _alias_shape(path, aliases):
+    if not isinstance(aliases, (tuple, list)):
+        yield f"{path}.aliases: {type(aliases).__name__} 대신 목록 필요, 별칭 비교 생략"
+        return
+    for index, alias in enumerate(aliases):
+        if not _text(alias):
+            reason = "빈 문자열" if isinstance(alias, str) else type(alias).__name__
+            yield f"{path}.aliases[{index}]: {reason} 별칭 비교 생략"
+
+
 def item_field_errors(items):
     def positive(value):
         return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
@@ -153,14 +169,7 @@ def item_field_errors(items):
         path = f"ITEMS[{key}]"
         if not _text(data.get("name")):
             yield f"{path}.name: 필수 이름 누락 또는 형식 오류"
-        aliases = data.get("aliases", ())
-        if not isinstance(aliases, (tuple, list)):
-            yield f"{path}.aliases: {type(aliases).__name__} 대신 목록 필요, 별칭 비교 생략"
-        else:
-            for index, alias in enumerate(aliases):
-                if not _text(alias):
-                    reason = "빈 문자열" if isinstance(alias, str) else type(alias).__name__
-                    yield f"{path}.aliases[{index}]: {reason} 별칭 비교 생략"
+        yield from _alias_shape(path, data.get("aliases", ()))
         if "power_source" in data:
             source = data["power_source"]
             if (not isinstance(source, Mapping) or not _text(source.get("type"))

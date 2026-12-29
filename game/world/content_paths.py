@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 from world import quests, rules
-from world.content import DECLARATIONS, INTERACTABLES, QUESTS, REGISTRY, ROOM_REGION, ROOMS
+from world.content import DECLARATIONS, INTERACTABLES, QUESTS, REGISTRY, ROOMS
 from world.content.doors import DOORS
 from world.content.facilities import FACILITIES
 from world.content.validation.headquarters import SUPPLY_ACCESS
@@ -89,16 +89,10 @@ def actions():
 
 def protections():
     required = defaultdict(list)
-    for zone in ROOMS:
-        if ROOM_REGION[zone] == JUNGLE:
-            required[zone].append((TOWER, "claimed", "지역"))
     for region in DECLARATIONS:
-        if region.id in ("headquarters", "outpost", JUNGLE):
-            continue
-        for quest, data in region.quests.items():
-            if (prerequisite := data.get("requires")) and prerequisite[0] not in region.quests:
-                for zone in region.rooms:
-                    required[zone].append((*prerequisite, f"{region.id}/{quest} 지역"))
+        if region.protected_by:
+            for zone in region.rooms:
+                required[zone].append((*region.protected_by, f"{region.id} 지역"))
     for zone in ("jungle_gate", "jungle_nest"):
         required[zone].append((JUNGLE, "gate_open", "보호 장소"))
     required["ridge"].append((TOWER, "generator_fixed", "보호 장소"))
@@ -229,6 +223,12 @@ class Graph:
 
     def verify_world(self):
         reached = {s.room for s in self.parents}
+        for region in DECLARATIONS:
+            if region.protected_by:
+                quest, flag = region.protected_by
+                gate = REGISTRY.regions[region.id].get("requires", {})
+                if gate.get("quest") != quest or flag not in (gate.get("flag"), *gate.get("also", ())):
+                    self.issues[region.id] = f"{region.source}[{region.id}].requires: 보호 조건 {quest}.{flag} 누락"
         for room in sorted(set(ROOMS) - reached - set(CLOSED)):
             self.issues[room] = f"{REGISTRY.sources['room', room]} 미도달"
             for state, reasons in self.blocked.items():

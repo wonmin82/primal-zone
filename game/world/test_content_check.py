@@ -58,7 +58,20 @@ runpy.run_path("scripts/dev.py", run_name="__main__")
 
     def test_probe_gate(self):
         output = self.command('DECLARATIONS[-1].metadata.pop("requires")', probe=True)
-        self.assertIn("probe/probe 지역 조기 접근", output)
+        self.assertIn("probe 지역 조기 접근", output)
+        self.assertIn("보호 조건 deep_jungle.claimed 누락", output)
+        self.assertIn("deep_jungle 지역 조기 접근", self.command('DECLARATIONS[2].metadata.pop("requires")'))
+
+    def test_open_town_can_host_a_locked_quest(self):
+        output = self.command("""
+from dataclasses import replace
+from .schema import Link
+town = DECLARATIONS[-1]
+town.metadata.pop("requires")
+town = replace(town, protected_by=None, links=(Link("grass", "서", "probe"),))
+DECLARATIONS = (*DECLARATIONS[:-1], town)
+""", probe=True, success=True)
+        self.assertIn("전체 탐색 완료", output)
 
     def test_diagnostics(self):
         invalid = """
@@ -86,6 +99,8 @@ drop_data.OUTPOST["sentinel"]["firearms"]["guard_carbine"] = ("mag_9_standard", 
         invalid = """
 from world.content.facilities import FACILITIES
 del FACILITIES["outpost_power"]
+del INTERACTABLES["generator"]["aliases"]
+INTERACTABLES["signal_device"]["aliases"] = [None, ""]
 for zone in ("office", "generator"):
     STARTER_ROOMS[zone]["facility_lights"] = []
 STARTER_ROOMS["dock"]["access"] = None
@@ -103,7 +118,8 @@ HEADQUARTERS_ROOMS["reserved_weapon"]["access"]["available"] = True
 """
         output = self.command(invalid)
         self.assertEqual(output, self.command(invalid))
-        for part in ("dock.access", "FACILITIES[outpost_power]", "ITEMS[water].aliases: NoneType",
+        for part in ("interactables/generator.aliases", "interactables/signal_device.aliases[0]",
+                     "interactables/signal_device.aliases[1]", "dock.access", "FACILITIES[outpost_power]", "ITEMS[water].aliases: NoneType",
                      "ITEMS[water].light_source", "ITEMS[water].power_source",
                      "ITEMS[field_ration].aliases: str", "ITEMS[battery].aliases: dict",
                      "ITEMS[bandage].aliases[0]: 빈 문자열", "ITEMS[bandage].aliases[1]: int",

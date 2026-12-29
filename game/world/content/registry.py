@@ -34,6 +34,10 @@ def assemble(declarations, interactables):
         if not isinstance(region.metadata, dict) or not isinstance(region.rooms, dict):
             result.issues.append(f"{source}: 지역 또는 방 목록 형식 오류, 소속 검사 생략")
             continue
+        expected = region.protected_by
+        if expected is not None and (not isinstance(expected, tuple) or len(expected) != 2
+                                     or not all(isinstance(part, str) and part.strip() for part in expected)):
+            result.issues.append(f"{source}.protected_by: 임무·플래그 쌍이 필요합니다. 보호 검사 생략")
         packages.append((source, region))
         metadata = dict(region.metadata, rooms=tuple(region.rooms))
         if "map" in metadata:

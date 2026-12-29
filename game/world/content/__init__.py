@@ -50,6 +50,7 @@ def declarations(selection):
             {"name": "깊은 밀림", "weather_zone": "island",
              "recommended_level": (4, 10), "entry": "jungle_edge", "requires": JUNGLE_ENTRY},
             JUNGLE_ROOMS, JUNGLE_ENEMIES, quest_data.JUNGLE, drop_data.JUNGLE,
+            protected_by=("radio_tower", "claimed"),
         ),
     }
     if "probe" in selection:
