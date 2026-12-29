@@ -3,53 +3,20 @@
 from world.content import ENEMIES, ITEMS, LOOT, SHOP_CATALOGS
 from world.content.integrity import alias_errors
 from world.content.interactables import INTERACTABLES
-from world.content.item_mapping import BOSS_REWARDS, FIXED_DISCOVERY_REWARDS, STARTER_EQUIPMENT
-from world.content.validation.drops import PROGRESSION_ITEMS, drop_errors, progression_errors
+from world.content.item_mapping import BOSS_REWARDS
+from world.content.validation import acquisition
+from world.content.validation.acquisition import FIXED as FIXED
+from world.content.validation.drops import (
+    drop_errors,
+    progression_errors,
+)
 from world.firearms import STANDARD_MAGAZINES
 from world.item_entities.policy import can_item_operation, definition_errors
 from world.quests import QUESTS
 
-FIXED = {identity: source for source, identity in FIXED_DISCOVERY_REWARDS.items()}
-FIXED.update({identity: source for identity, (source, _) in PROGRESSION_ITEMS.items()})
-
-
-def _purchases():
-    for shop, data in SHOP_CATALOGS.items():
-        if isinstance(data, dict) and isinstance(data.get("purchase_catalog"), (tuple, list)):
-            yield shop, data["purchase_catalog"]
-
 
 def acquisition_matrix():
-    result = {identity: [] for identity in ITEMS}
-    for identity in STARTER_EQUIPMENT:
-        result[identity].append("starter")
-    for shop, catalog in _purchases():
-        for identity in catalog:
-            if isinstance(identity, str) and identity in result:
-                result[identity].append(shop)
-    for identity, source in FIXED.items():
-        if identity in result:
-            result[identity].append(source)
-    if "generator_repair_part" in result:
-        result["generator_repair_part"].append("migration:generator_unfixed")
-    for quest, identity in BOSS_REWARDS.items():
-        result[identity].append(quest + ":final_report")
-    for enemy, data in LOOT.items():
-        if not isinstance(data, dict):
-            continue
-        resource = data.get("resource")
-        for options in (
-            resource[1] if isinstance(resource, (list, tuple)) and len(resource) == 2 else (),
-            data.get("special", ()),
-            ((data.get("trophy"), 1),),
-        ):
-            if not isinstance(options, (list, tuple)):
-                continue
-            for row in options:
-                if (isinstance(row, (tuple, list)) and len(row) == 2
-                        and isinstance(row[0], str) and row[0] in result):
-                    result[row[0]].append(enemy + ":drop")
-    return result
+    return acquisition.matrix(ITEMS, SHOP_CATALOGS, LOOT)
 
 
 def package_costs(identity):
@@ -62,16 +29,12 @@ def package_costs(identity):
 
 def errors(*, include_drops=True):
     issues = alias_errors(ITEMS)
-    matrix = acquisition_matrix()
+    issues.extend(acquisition.errors(ITEMS, SHOP_CATALOGS, LOOT))
     for identity, definition in ITEMS.items():
         issues.extend(definition_errors(identity, definition))
         for key in ("value", "purchase_unit_value", "resale_unit_value"):
             if key in definition and (type(definition[key]) is not int or definition[key] < 0):
                 issues.append(f"{identity}: 가격이 올바르지 않습니다.")
-        if definition.get("tier") in (0, 1, 2) and identity not in BOSS_REWARDS.values() and not matrix[identity]:
-            issues.append(f"{identity}: 획득 경로가 없습니다.")
-        if definition.get("field_only") and any(identity in catalog for _, catalog in _purchases()):
-            issues.append(f"{identity}: field-only 아이템이 구매 목록에 있습니다.")
         if definition.get("firearm_family"):
             cost = package_costs(identity)
             if (cost["package"] <= cost["body_resale"] + cost["magazine_resale"] + cost["ammo_resale"]

@@ -55,6 +55,8 @@ def room_errors(index, reserve, spawn_id):
                 continue
             for direction, value in entries.items():
                 origin = f"{path}.{field}[{direction}]"
+                if field == "exits":
+                    origin = index.sources.get(("exit", f"{zone}:{direction}"), origin)
                 if not isinstance(direction, str) or not isinstance(value, str) or not value.strip():
                     yield f"{origin}: 방향 또는 대상·문구 오류"
                     continue

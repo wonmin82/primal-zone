@@ -22,11 +22,10 @@ from world.content.economy import SALVAGE_CREDIT_RATE
 from world.content.environment import EXPOSURES, LIGHT_PROFILES, WEATHER_ZONES, WEATHERS
 from world.content.facilities import FACILITIES
 from world.content.final_items import BAREHAND_NARRATION
-from world.content.headquarters import ROOF_ROOMS
-from world.content.interactables import INTERACTABLES
 from world.content.validation import headquarters, policies
 from world.content.validation.drops import drop_errors, progression_errors
 from world.content.validation.quests import quest_errors
+from world.content.validation.references import room_reference_errors, service_errors
 from world.item_entities.policy import definition_errors
 from world.map_layout import MapDeclarationInvalid
 from world.map_metadata import build_catalog, validate_geometry
@@ -112,33 +111,12 @@ def errors(interactables):
 
     issues.extend(final_errors(include_drops=False))
     issues.extend(drop_errors(ENEMIES, LOOT, ITEMS))
-    issues.extend(progression_errors(QUESTS, SHOP_CATALOGS, ITEMS, INTERACTABLES))
+    issues.extend(progression_errors(QUESTS, SHOP_CATALOGS, ITEMS, interactables))
     issues.extend(quest_errors(QUESTS, ROOMS, ENEMIES, interactables))
-    from world.progression import ATTRIBUTES, SKILLS
-
-    for identity, definition in interactables.items():
-        kind = definition.get("typeclass")
-        if kind not in ("SkillTrainer", "AttributeTrainer", "TrainingManager"):
-            continue
-        for field in ("presence", "description", "dialogue"):
-            if not isinstance(definition.get(field), str) or not definition[field].strip():
-                issues.append(f"{identity}: 성장 교관의 {field}는 비어 있지 않은 문자열이어야 합니다.")
-        if kind == "SkillTrainer" and definition.get("skill_id") not in SKILLS:
-            issues.append(f"{identity}: 담당 기술이 유효하지 않습니다.")
-        if kind == "AttributeTrainer" and definition.get("attribute_id") not in ATTRIBUTES:
-            issues.append(f"{identity}: 담당 특성이 유효하지 않습니다.")
+    issues.extend(service_errors(interactables, ROOMS, SHOP_CATALOGS))
+    issues.extend(room_reference_errors(ROOMS, interactables, ITEMS, FACILITIES))
     if type(SALVAGE_CREDIT_RATE) is not int or SALVAGE_CREDIT_RATE <= 0:
         issues.append("회수부품 정산율은 양의 정수여야 합니다.")
-    for identity, room in (
-        ("shared_container", "storage_room"), ("personal_locker", "storage_room"),
-        ("instructor", "training_office"),
-        ("doctor", "infirmary"), ("infirmary_bed", "recovery_room"),
-        ("salvage_officer", "salvage_office"),
-        ("supply_shopkeeper", "supply_shop"), ("weapon_shopkeeper", "weapon_shop"),
-        ("armor_shopkeeper", "armor_shop"),
-    ):
-        if interactables.get(identity, {}).get("room") != room:
-            issues.append(f"{identity}: 본부 서비스는 {room}에 배치해야 합니다.")
     for identity, definition in FACILITIES.items():
         if not isinstance(identity, str) or not identity.strip() or not isinstance(definition, dict):
             issues.append(f"{identity}: 시설 상태 정의가 유효하지 않습니다.")
@@ -152,53 +130,35 @@ def errors(interactables):
     if len(ROOMS) != sum(len(region["rooms"]) for region in REGIONS.values()):
         issues.append("Room ID가 중복되었습니다.")
     try:
-        validate_geometry(ROOMS, build_catalog(ROOMS, REGIONS, ROOM_REGION))
+        if all(isinstance(room.get("exits"), dict) for room in ROOMS.values()):
+            validate_geometry(ROOMS, build_catalog(ROOMS, REGIONS, ROOM_REGION))
+        else:
+            issues.append("지도: 출구 형식 오류로 기하 검사 생략")
     except MapDeclarationInvalid as error:
         issues.append(f"MapDeclarationInvalid: {error}")
     for region_id, region in REGIONS.items():
-        if region.get("weather_zone") not in WEATHER_ZONES:
+        if not isinstance(region.get("weather_zone"), str) or region["weather_zone"] not in WEATHER_ZONES:
             issues.append(f"{region_id}: Weather Zone이 없습니다.")
         if region["entry"] not in region["rooms"]:
             issues.append(f"{region_id}: 진입 Room이 Region에 없습니다.")
     spawns = []
     for zone, room in ROOMS.items():
         issues.extend(recovery_errors(zone, room, "recovery"))
-        for light in room.get("facility_lights", []):
-            always_on = light.get("always_on") is True
-            powered = light.get("power") in FACILITIES
-            if not positive_number(light.get("strength")) or not (
-                (always_on and "power" not in light) or (powered and "always_on" not in light)
-            ):
-                issues.append(f"{zone}: 시설 조명 정의가 유효하지 않습니다.")
-        for hint in room.get("hints", []):
-            if not isinstance(hint, dict):
-                issues.append(f"{zone}: 안내는 target/action 또는 text여야 합니다.")
-                continue
-            if set(hint) == {"text"}:
-                if not isinstance(hint["text"], str) or not hint["text"].strip():
-                    issues.append(f"{zone}: 일반 안내는 비어 있지 않은 문자열이어야 합니다.")
-            elif set(hint) == {"target", "action"}:
-                definition = interactables.get(hint["target"], {})
-                if definition.get("room") != zone or hint["action"] not in definition.get("actions", ()):
-                    issues.append(f"{zone}: 안내 대상의 장소 또는 행동이 유효하지 않습니다.")
-            elif set(hint) == {"target", "intent"}:
-                from world.dialogue_intents import intents_for
-
-                if not isinstance(hint["target"], str) or not isinstance(hint["intent"], str):
-                    issues.append(f"{zone}: 대화 안내의 대상과 Intent는 문자열이어야 합니다.")
-                    continue
-                definition = interactables.get(hint["target"], {})
-                if (definition.get("room") != zone or hint["intent"] not in
-                        {item.intent_id for item in intents_for(definition.get("typeclass"))}):
-                    issues.append(f"{zone}: 대화 안내 대상의 장소 또는 Intent가 유효하지 않습니다.")
-            else:
-                issues.append(f"{zone}: 안내는 target/action 또는 text여야 합니다.")
-        if room.get("exposure") not in EXPOSURES:
+        if not isinstance(room.get("exposure"), str) or room["exposure"] not in EXPOSURES:
             issues.append(f"{zone}: exposure가 유효하지 않습니다.")
-        if room.get("light_profile") not in LIGHT_PROFILES:
+        if not isinstance(room.get("light_profile"), str) or room["light_profile"] not in LIGHT_PROFILES:
             issues.append(f"{zone}: light_profile이 유효하지 않습니다.")
-        if set(room.get("spawn_ids", {})) - set(room["enemies"]):
+        enemies = room.get("enemies")
+        overrides = room.get("spawn_ids", {})
+        if not isinstance(enemies, (tuple, list)) or not isinstance(overrides, dict):
+            issues.append(f"{zone}.enemies: 배치 형식 오류로 Spawn 검사 생략")
+            enemies, overrides = (), {}
+        if any(key not in enemies for key in overrides):
             issues.append(f"{zone}: 사용되지 않는 spawn ID 지정이 있습니다.")
+        exits = room.get("exits")
+        if not isinstance(exits, dict):
+            issues.append(f"{zone}.exits: 사전이 아니므로 출구 검사 생략")
+            exits = {}
         blocked = room.get("blocked_exits", {})
         if not isinstance(blocked, dict):
             issues.append(f"{zone}: blocked_exits는 방향과 문구의 dict여야 합니다.")
@@ -206,19 +166,27 @@ def errors(interactables):
         for direction, message in blocked.items():
             if direction not in OPPOSITE_DIRECTIONS:
                 issues.append(f"{zone}: 폐쇄 출입구 방향이 유효하지 않습니다.")
-            if direction in room["exits"]:
+            if direction in exits:
                 issues.append(f"{zone}:{direction}: 실제 출구와 폐쇄 출입구가 겹칩니다.")
             if not isinstance(message, str) or not message.strip():
                 issues.append(f"{zone}:{direction}: 폐쇄 출입구 문구는 비어 있지 않은 문자열이어야 합니다.")
-        for direction, target in room["exits"].items():
-            if target not in ROOMS:
+        for direction, target in exits.items():
+            if not isinstance(target, str) or target not in ROOMS:
                 issues.append(f"{zone}:{direction}: 대상 Room이 없습니다.")
-            elif direction in OPPOSITE_DIRECTIONS and ROOMS[target]["exits"].get(OPPOSITE_DIRECTIONS[direction]) != zone:
+            elif direction in OPPOSITE_DIRECTIONS and (
+                not isinstance(ROOMS[target].get("exits"), dict)
+                or ROOMS[target]["exits"].get(OPPOSITE_DIRECTIONS[direction]) != zone
+            ):
                 issues.append(f"{zone}:{direction}: 되돌아오는 출구가 없습니다.")
-        for enemy in room["enemies"]:
-            if enemy not in ENEMIES:
+        for enemy in enemies:
+            if not isinstance(enemy, str) or enemy not in ENEMIES:
                 issues.append(f"{zone}: {enemy} 정의가 없습니다.")
-            spawns.append(spawn_id_for(zone, enemy))
+                continue
+            identity = spawn_id_for(zone, enemy)
+            if isinstance(identity, str):
+                spawns.append(identity)
+            else:
+                issues.append(f"{zone}.spawn_ids: ID 형식 오류, 중복 검사 생략")
     if len(spawns) != len(set(spawns)):
         issues.append("Enemy spawn ID가 중복되었습니다.")
     for enemy, data in ENEMIES.items():
@@ -237,30 +205,6 @@ def errors(interactables):
         if light and (not positive_number(light.get("strength")) or type(light.get("range")) is not int or light["range"] < 0 or not isinstance(light.get("power_type"), str) or not light["power_type"].strip()):
             issues.append(f"{key}: 광원 정의가 유효하지 않습니다.")
     issues.extend(alias_errors(ITEMS))
-    for zone, room in ROOMS.items():
-        access = room.get("access")
-        if access is not None and (not isinstance(access, dict) or type(access.get("available")) is not bool
-                or ITEMS.get(access.get("credential"), {}).get("item_type") != "credential"):
-            issues.append(f"{zone}: 접근 가용성/출입증 정의가 올바르지 않습니다.")
-    for identity, data in interactables.items():
-        from world.dialogue_intents import intent_errors
-
-        issues.extend(intent_errors(data.get("typeclass")))
-        if data.get("room") in ROOF_ROOMS:
-            issues.append(f"{identity}: 옥상 검증 Room {data['room']}에는 interactable/NPC를 배치할 수 없습니다.")
-        if data["room"] not in ROOMS:
-            issues.append(f"{identity}: 대상 Room이 없습니다.")
-        if data.get("typeclass") == "Shopkeeper" and data.get("shop_id") not in SHOP_CATALOGS:
-            issues.append(f"{identity}: 상점 catalog가 없습니다.")
-    for identity, shop_id in (("supply_shopkeeper", "supply"), ("weapon_shopkeeper", "weapon"), ("armor_shopkeeper", "armor"), ("outpost_weapon_shopkeeper", "outpost_weapon"), ("outpost_equipment_shopkeeper", "outpost_equipment")):
-        data = interactables.get(identity, {})
-        if data.get("shop_id") != shop_id or tuple(data.get("actions", ())) != ("목록", "사", "가치", "팔아"):
-            issues.append(f"{identity}: 상점 catalog/행동 정의가 올바르지 않습니다.")
-    for identity, action in (("doctor", "회복"), ("infirmary_bed", "휴식")):
-        if tuple(interactables.get(identity, {}).get("actions", ())) != (action,):
-            issues.append(f"{identity}: 의료 행동 정의가 올바르지 않습니다.")
-    if tuple(interactables.get("salvage_officer", {}).get("actions", ())) != ("환율", "교환"):
-        issues.append("salvage_officer: 정산 행동 정의가 올바르지 않습니다.")
     for zone, data in WEATHER_ZONES.items():
         if data.get("initial") not in WEATHERS:
             issues.append(f"{zone}: 초기 날씨가 없습니다.")

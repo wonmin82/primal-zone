@@ -4,6 +4,14 @@ from ..directions import OPPOSITE_DIRECTIONS
 from ..headquarters import ELEVATOR_ROOM, HQ_LANDINGS, ROOF_ROOMS, ROOF_SIDES
 
 
+def _outgoing(rooms):
+    for zone, room in rooms.items():
+        exits = room.get("exits")
+        if isinstance(exits, dict):
+            for direction, target in exits.items():
+                yield zone, direction, target
+
+
 def headquarters_errors(rooms, regions):
     """본부 평면 동선·시설·수직 이동을 검사한다."""
     expected = {
@@ -65,9 +73,12 @@ def headquarters_errors(rooms, regions):
         blocked = rooms.get(zone, {}).get("blocked_exits", {})
         if not isinstance(blocked, dict) or set(blocked) != {"북", "남"} - set(expected[zone]):
             issues.append(f"{zone}: 본부 폐쇄 출입구 배치가 올바르지 않습니다.")
+    incoming_by_target = {}
+    for zone, direction, target in _outgoing(rooms):
+        if isinstance(target, str):
+            incoming_by_target.setdefault(target, []).append((zone, direction))
     for facility, corridor, direction in facilities:
-        incoming = [(zone, direction) for zone, room in rooms.items()
-                    for direction, target in room.get("exits", {}).items() if target == facility]
+        incoming = incoming_by_target.get(facility, [])
         if incoming != [(corridor, direction)]:
             issues.append(f"{facility}: 시설 Room은 지정 복도에서만 연결되어야 합니다.")
     return issues
@@ -80,14 +91,17 @@ def elevator_errors(rooms, regions):
     if ELEVATOR_ROOM not in region:
         issues.append("승강기 Room은 headquarters Region에 속해야 합니다.")
     for _, landing, stairs in HQ_LANDINGS:
-        if rooms.get(landing, {}).get("exits", {}).get("승강기") != ELEVATOR_ROOM:
+        exits = rooms.get(landing, {}).get("exits")
+        if not isinstance(exits, dict):
+            issues.append(f"{landing}.exits: 출구 형식 오류로 승강기 진입 검사 생략")
+        elif exits.get("승강기") != ELEVATOR_ROOM:
             issues.append(f"{landing}: 승강기 진입 출구가 올바르지 않습니다.")
         room = rooms.get(stairs, {})
         if (stairs not in region or not room.get("safe") or room.get("enemies") != []
                 or room.get("exposure") != "indoor" or room.get("light_profile") != "artificial"
                 or room.get("recovery") or room.get("hints")):
             issues.append(f"{stairs}: 안전한 실내 계단 Room이며 추가 서비스/회복이 없어야 합니다.")
-    incoming = {(zone, direction) for zone, room in rooms.items() for direction, target in room.get("exits", {}).items()
+    incoming = {(zone, direction) for zone, direction, target in _outgoing(rooms)
                 if target == ELEVATOR_ROOM}
     if incoming != {(landing, "승강기") for _, landing, _ in HQ_LANDINGS}:
         issues.append("승강기 진입은 여섯 중앙 공간의 실제 승강기 출구만 허용합니다.")

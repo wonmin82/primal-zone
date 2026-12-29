@@ -17,23 +17,30 @@
 uv run python scripts/dev.py test tests.registry_probe.RegistryProbe.test_cost --parallel 1
 ```
 
+단일 방 추가 측정은 일반 검사 종료 뒤 다음 별도 프로세스에서 수행한다. 동일한 settings_test와 같은 명령을 사용한다.
+
+```sh
+cd game
+../.venv/bin/python -c 'from world.content_selection import select_probe; select_probe(); from world.content import REGIONS; print("PROBE",tuple(REGIONS)); from evennia.server.evennia_launcher import main; main()' test tests.registry_probe.RegistryProbe.test_cost --settings settings_test --noinput --parallel 1 --timing
+```
+
 게임 명령은 `RecoveryTests`의 실제 월드, 연결 세션과 고정 시계에서 실행했다. 타이머와 화면 push는 fixture에서 격리한다. 매번 의무실에서 HP·정신력 10, 회복 시각 100으로 초기화한다. 각 조건의 첫 1회는 캐시 준비로 빼고 5회의 중앙값과 범위를 기록한다. 시간에는 프로파일러와 SQL 수집 비용이 포함된다. 쿼리는 트랜잭션 제어문을 포함하고 쓰기는 DML 문 수다. 이동은 남쪽 3층 중앙 복도까지다.
 
-| 명령 | 기준 ms 중앙값 (범위) | 변경 후 ms 중앙값 (범위) | 양쪽 SQL / 훅 쓰기 / 이후 쓰기 | 종료 HP·정신력 |
-|---|---|---|---|---|
-| 점수 100 | 19.174 (18.077~20.783) | 28.290 (21.232~29.016) | 14 / 0 / 0 | 10·10, 전체 프로필 동일 |
-| 점수 100→111 | 27.044 (26.046~29.347) | 30.879 (30.712~37.535) | 28 / 2 / 0 | 11·11 |
-| 남 100 | 102.490 (93.609~119.357) | 109.928 (95.687~125.544) | 107 / 0 / 5 | 10·10 |
+| 명령 | 기준 ms 중앙값 (범위) | 수정 일반 ms | 단일 방 추가 ms | 공통 SQL / 훅 쓰기 / 이후 쓰기 | 종료 HP·정신력 |
+|---|---|---|---|---|---|
+| 점수 100 | 19.174 (18.077~20.783) | 23.818 (20.783~25.294) | 16.941 (16.537~26.409) | 14 / 0 / 0 | 10·10, 전체 프로필 동일 |
+| 점수 100→111 | 27.044 (26.046~29.347) | 30.773 (28.291~47.289) | 28.273 (24.669~34.242) | 28 / 2 / 0 | 11·11 |
+| 남 100 | 102.490 (93.609~119.357) | 112.794 (102.253~131.513) | 86.106 (84.162~146.343) | 107 / 0 / 5 | 10·10 |
 
-각 명령에서 execute_cmd·begin_command_output·invoke 각 1회, 경계에서만 reconcile_recovery 1회, 이동에서만 move_to 2회(동명 함수 포함)였다. assemble·build_catalog·validate_geometry·layout은 모두 0회였다. 기준 코드는 assemble이 없고 최초 import에서만 결합한다. 전역 진행 탐색은 아직 구현 전이라 탐색 상태 수와 종료 사유는 해당 없음이다. 변경 후 경과 시간 증가는 관측됐으나 SQL과 호출 수 변화는 없었다. 공유 CPU 부하를 통제하지 않아 원인은 미확인이다.
+각 명령에서 execute_cmd·begin_command_output·invoke 각 1회, 경계에서만 reconcile_recovery 1회, 이동에서만 move_to 2회(동명 함수 포함)였다. assemble·build_catalog·validate_geometry·layout은 모두 0회였다. 기준 코드는 assemble이 없고 최초 import에서만 결합한다. 전역 진행 탐색은 아직 구현 전이라 탐색 상태 수와 종료 사유는 해당 없음이다. 최초 변경본 b618d06의 일반 중앙값은 순서대로 28.290·30.879·109.928 ms였다. 검토 보완 전후 경과 시간은 변동했으나 SQL과 호출 수 변화는 없었다. 공유 CPU 부하를 통제하지 않아 원인은 미확인이다.
 
 아래 코드를 game 디렉터리에서 새 Python 프로세스로 5회 실행했다. 시험 구성은 첫 줄 전에 `from world.content_selection import select_probe`와 `select_probe()`를 실행한다. 캐시가 없는 최초 import와 준비된 자료의 명시적 무결성 검사를 구분했다. 양쪽 모두 DB 연결·쿼리·쓰기 0회, 검사에서 build_catalog·validate_geometry 각각 1회다. 변경 후 import에서 assemble 1회와 등록 정책 검사가 추가됐다.
 
 | 구성 | 최초 등록 ms 중앙값 (범위) | 검사 ms 중앙값 (범위) |
 |---|---|---|
 | 기준 일반 | 53.423 (51.065~79.785) | 22.595 (14.545~23.832) |
-| 변경 일반 | 85.527 (75.816~105.636) | 18.843 (17.788~21.963) |
-| 변경 단일 방 추가 | 101.022 (98.376~111.029) | 19.616 (19.215~21.170) |
+| 변경 일반 | 94.942 (84.592~108.844) | 15.489 (13.328~17.416) |
+| 변경 단일 방 추가 | 97.990 (88.644~99.071) | 19.184 (18.213~20.677) |
 
 ```python
 import sys
@@ -71,3 +78,5 @@ print(round((clock() - start) * 1000, 3), calls)
 | T13·31·35·36 | world.test_registry에서 두 출처 충돌, 타 지역 종 재사용, 리터럴·어댑터 중복, 연결 소유, 방향·단축어와 복합 입력 오류 확인 |
 | T43·46 | world.test_registry_drops에서 세 경로와 탄창 회수, 한 행 상한·동시 고유품, 자원 반올림·특수 미지급, 전용품의 지급·제출 경계 확인 |
 | T41·52 | 위 비용 진단. 이후 실제 시험 지역과 동선 탐색 도입 시 같은 조건으로 다시 측정 |
+
+검토 보완 회귀는 `world.test_registry_review`에 있다. 두 기존 임무의 저장 키와 실제 담당 역할, 본부 서비스 배치, 인자로 받은 전용 서비스 목록, 중첩 자료형 오류·옥상 정책의 독립 진단, 0% 자원만 있는 획득 경로 및 파생 출구의 양쪽 원본을 확인한다.

@@ -5,6 +5,42 @@ from collections.abc import Mapping
 
 from world.dialogue_intents import intents_for
 
+# 기존 서비스가 직접 읽거나 쓰는 저장 키와 실제 제공자만 고정한다.
+# 이후 임무의 진행 방식은 이 표로 제한하지 않는다.
+LEGACY_BINDINGS = {
+    "radio_tower": {
+        "started": ("commander", "npc", "Commander", None),
+        "record_read": ("maintenance_log", "object", "MaintenanceLog", "조사"),
+        "generator_fixed": ("generator", "object", "Generator", "수리"),
+        "boss_defeated": ("alpha", "hostile", None, None),
+        "claimed": ("commander", "npc", "Commander", None),
+    },
+    "deep_jungle": {
+        "started": ("pathfinder", "npc", "Pathfinder", None),
+        "watch_marked": ("watch_marker", "object", "WatchMarker", "조사"),
+        "road_marked": ("water_marker", "object", "WaterMarker", "조사"),
+        "gate_open": ("signal_device", "object", "SignalDevice", "조사"),
+        "boss_defeated": ("jungle_apex", "hostile", None, None),
+        "claimed": ("pathfinder", "npc", "Pathfinder", None),
+    },
+}
+
+
+def _legacy_errors(identity, steps, interactables):
+    actual = {flag: (target, role) for _, flag, target, role in steps}
+    for flag, (target, role, kind, action) in LEGACY_BINDINGS.get(identity, {}).items():
+        path = f"quests/{identity}/steps/{flag}"
+        if actual.get(flag) != (target, role):
+            yield f"{path}: 필수 진행 필드와 {target}/{role} 연결 필요"
+        if kind is not None:
+            provider = interactables.get(target)
+            if not isinstance(provider, Mapping) or provider.get("typeclass") != kind:
+                yield f"{path}: {target}의 {kind} 역할 누락, 행동 검사 생략"
+            elif action:
+                actions = provider.get("actions")
+                if not isinstance(actions, (list, tuple)) or action not in actions:
+                    yield f"{path}: {target}의 {action} 행동 누락"
+
 
 def _text(value):
     return isinstance(value, str) and bool(value.strip())
@@ -89,6 +125,9 @@ def quest_errors(quests, rooms, enemies, interactables):
                 if _text(enemy):
                     spawns[enemy].append(zone)
 
+    for identity in LEGACY_BINDINGS:
+        if identity not in quests:
+            issues.append(f"quests/{identity}: 기존 임무 누락")
     for identity, quest in quests.items():
         path = f"quests/{identity}"
         if not isinstance(quest, Mapping):
@@ -99,6 +138,7 @@ def quest_errors(quests, rooms, enemies, interactables):
         if "requires" in quest:
             requires[identity] = quest["requires"]
         steps = _steps(path, quest, issues)
+        issues.extend(_legacy_errors(identity, steps, interactables))
         flags[identity] = {flag for _, flag, _, _ in steps}
         for source, flag, target, role in steps:
             if role == "hostile":

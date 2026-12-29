@@ -65,13 +65,8 @@ def assemble(declarations, interactables):
         for i, link in enumerate(region.links):
             links.append((f"{source}.links[{i}]", link))
 
-    for identity, row in interactables.items():
+    for identity in interactables:
         path = f"interactables.INTERACTABLES[{identity}]"
-        if not isinstance(row, dict):
-            result.issues.append(f"{path}: 시설 형식 오류, 배치 검사 생략")
-            continue
-        if not isinstance(row.get("room"), str) or row["room"] not in result.rooms:
-            result.issues.append(f"{path}: 대상 Room 누락")
         if identity in result.enemies:
             result.issues.append(f"{path}: 적 정의와 ID 중복 ({result.sources['enemy', identity]})")
 
@@ -105,18 +100,21 @@ def assemble(declarations, interactables):
 
 def register(declarations, interactables, items, shops, doors):
     """전체 구성을 검증한다. 검사 도중 다른 원본의 독립 오류도 계속 수집한다."""
+    from .facilities import FACILITIES
+    from .validation import acquisition
     from .validation.drops import drop_errors, progression_errors
     from .validation.headquarters import elevator_errors, headquarters_errors
     from .validation.policies import door_errors, shop_errors
     from .validation.quests import quest_errors
+    from .validation.references import room_reference_errors, service_errors
 
     index = assemble(declarations, interactables)
     issues = index.issues
-    if all(isinstance(room.get("exits"), dict) for room in index.rooms.values()):
-        issues.extend(headquarters_errors(index.rooms, index.regions))
-        issues.extend(elevator_errors(index.rooms, index.regions))
-    else:
-        issues.append("headquarters: 출구 형식 오류로 본부 연결 검사 생략")
+    issues.extend(headquarters_errors(index.rooms, index.regions))
+    issues.extend(elevator_errors(index.rooms, index.regions))
+    issues.extend(service_errors(interactables, index.rooms, shops))
+    issues.extend(room_reference_errors(index.rooms, interactables, items, FACILITIES))
+    issues.extend(acquisition.errors(items, shops, index.loot))
     issues.extend(shop_errors(shops, items))
     issues.extend(door_errors(doors, index.rooms, items, interactables))
     issues.extend(quest_errors(index.quests, index.rooms, index.enemies, interactables))
