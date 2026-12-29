@@ -40,7 +40,7 @@ def owned_run():
     if (run != run.resolve() or Path.cwd() != game
             or Path(__file__).resolve().parents[2] != game
             or env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
-            or any(key.startswith("PRIMAL_DB_") for key in env)
+            or "TEST_DB_PATH" in env or any(key.startswith("PRIMAL_DB_") for key in env)
             or content not in ("normal", "probe") or not owner
             or (game / "world/content/probe.py").exists() != (content == "probe")
             or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1
@@ -68,6 +68,7 @@ def require_smoke(settings):
         or set(settings.DATABASES) != {"default"}
         or Path(settings.GAME_DIR).resolve() != run / "game"
         or database["ENGINE"] != "django.db.backends.sqlite3"
+        or database.get("OPTIONS") != {"timeout": 30, "transaction_mode": "IMMEDIATE"}
         or Path(database["NAME"]) != run / "evennia-smoke.sqlite3"
     ):
         raise RuntimeError("smoke 전용 작업 경로와 SQLite DB가 일치하지 않습니다.")

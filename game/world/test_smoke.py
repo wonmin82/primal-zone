@@ -548,7 +548,9 @@ else:
                     (game, {"PRIMAL_SMOKE_OWNER": foreign["PRIMAL_SMOKE_OWNER"]}, ""),
                     (game, {"DJANGO_SETTINGS_MODULE": "server.conf.settings"}, ""),
                     (game, {"PRIMAL_DB_NAME": str(db)}, ""),
+                    (game, {"TEST_DB_PATH": str(db)}, ""),
                     (game, {}, f"settings.DATABASES['default']['NAME'] = {str(db)!r}"),
+                    (game, {}, f"settings.DATABASES['default']['OPTIONS']['database'] = {str(db)!r}"),
                     (game, {}, "settings.DATABASES['default']['ENGINE'] = 'django.db.backends.postgresql'"),
                     (game, {}, f"settings.GAME_DIR = {str(other)!r}"),
                     (game, {}, f"settings.PRIMAL_SMOKE_CONTENT = {foreign['PRIMAL_SMOKE_CONTENT']!r}"),
@@ -558,6 +560,43 @@ else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("blocked", result.stdout)
                 self.assertEqual(db.stat().st_size, 0)
+
+    def test_regular_settings_reject_owned_sqlite_after_secret_overrides(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            game = root / "game"
+            conf = game / "server/conf"
+            shutil.copytree(PROJECT / "game/server/conf", conf,
+                            ignore=shutil.ignore_patterns("secret_settings.py", "__pycache__"))
+            (game / "server/__init__.py").touch()
+            shutil.copytree(PROJECT / "game/world", game / "world", ignore=shutil.ignore_patterns("__pycache__"))
+            owned = root / "owned"
+            owned.mkdir()
+            smoke_harness.bind_database(owned, {}, "probe")
+            database = owned / "evennia-smoke.sqlite3"
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("PRIMAL_DB_", "PRIMAL_SMOKE_"))}
+            env.update(DJANGO_SETTINGS_MODULE="server.conf.settings", PYTHONPATH=str(game))
+            normal = str(root / "normal")
+            for name, options, blocked in ((normal, {}, False), (str(database), {}, True),
+                                           (normal, {"database": str(database)}, True),
+                                           (normal, {"database": database.as_uri()}, True)):
+                db = {"ENGINE": "django.db.backends.sqlite3", "NAME": name, "OPTIONS": options}
+                (conf / "secret_settings.py").write_text(f"SECRET_KEY = 'temporary'\nDATABASES = {{'default': {db!r}}}\n")
+                result = subprocess.run([sys.executable, "-B", "-c", "from django.conf import settings; settings.DATABASES"],
+                                        cwd=game, env=env, capture_output=True, text=True, timeout=30)
+                if blocked:
+                    self.assertIn("일반 설정에서 smoke DB", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            (conf / "secret_settings.py").write_text("SECRET_KEY = 'temporary'\n")
+            select = "from world.content_selection import select_probe; select_probe()"
+            load = "from django.conf import settings; settings.DATABASES"
+            for code, error in ((select + "; " + load, "시험 등록 목록"), (load + "; " + select, "최초 선택")):
+                result = subprocess.run([sys.executable, "-B", "-c", code], cwd=game, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertIn(error, result.stderr)
+            self.assertEqual(database.stat().st_size, 0)
+            self.assertFalse(Path(normal).exists())
 
     def test_smoke_environment_ignores_user_postgres_and_python_settings(self):
         with patch.dict(os.environ, {"PRIMAL_DB_NAME": "do-not-connect", "PRIMAL_DB_PASSWORD": "private",

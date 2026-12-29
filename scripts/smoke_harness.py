@@ -45,6 +45,25 @@ def smoke_environment(run, mode, ports):
     return env
 
 
+def verify_owner(run, env):
+    marker = run / ".primal-smoke"
+    database = run / "evennia-smoke.sqlite3"
+    content = env.get("PRIMAL_SMOKE_CONTENT")
+    owner = env.get("PRIMAL_SMOKE_OWNER")
+    if (run.parent != (ROOT / "work/smoke").resolve() or run != run.resolve()
+            or env.get("PRIMAL_SMOKE_RUN_DIR") != str(run) or not owner
+            or content not in ("normal", "probe")
+            or env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
+            or any(key.startswith("PRIMAL_DB_") for key in env)
+            or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in (marker, database))):
+        raise RuntimeError("소유 경로 또는 격리 설정 불일치")
+    stat = database.stat()
+    expected = [str(run), content, owner, stat.st_dev, stat.st_ino]
+    if json.loads(marker.read_text(encoding="utf-8")) != expected:
+        raise RuntimeError("격리 DB 소유권 불일치")
+    return expected
+
+
 def bind_database(run, env, content="normal"):
     database = run / "evennia-smoke.sqlite3"
     database.touch(exist_ok=False)
@@ -70,17 +89,8 @@ class Harness:
 
     def owned_database_fingerprint(self):
         """운영 파일을 열지 않고 이 실행이 소유한 격리 DB만 관측한다."""
-        parent = (ROOT / "work" / "smoke").resolve()
-        if (self.run_dir is None or self.run_dir.parent != parent
-                or not (self.run_dir / ".primal-smoke").is_file()
-                or self.env.get("PRIMAL_SMOKE_RUN_DIR") != str(self.run_dir)
-                or self.env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
-                or any(key.startswith("PRIMAL_DB_") for key in self.env)):
-            raise RuntimeError("소유 격리 DB 환경이 아닙니다.")
-        database = self.run_dir / "evennia-smoke.sqlite3"
-        if database.is_symlink() or database.resolve().parent != self.run_dir:
-            raise RuntimeError("격리 DB 경로가 소유 실행 밖을 가리킵니다.")
-        return fingerprint(database)
+        verify_owner(self.run_dir, self.env)
+        return fingerprint(self.run_dir / "evennia-smoke.sqlite3")
 
     def prepare(self, setup_script=None, *, content="normal"):
         parent = ROOT / "work" / "smoke"
@@ -115,6 +125,7 @@ class Harness:
                            stdout=log, stderr=subprocess.STDOUT, timeout=SETUP_TIMEOUT, check=True)
 
     def start(self):
+        verify_owner(self.run_dir, self.env)
         library = Path(importlib.util.find_spec("evennia").origin).parent
         for reservation in self.reservations:
             reservation.close()

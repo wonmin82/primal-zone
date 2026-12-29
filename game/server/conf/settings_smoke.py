@@ -46,5 +46,15 @@ for _key, _value in smoke_timings(PRIMAL_SMOKE_MODE).items():
 
 require_smoke(sys.modules[__name__])
 
+
+def _guard_connection(event, args):
+    if event == "sqlite3.connect":
+        require_smoke(sys.modules[__name__])
+        if str(args[0]) != str(_run / "evennia-smoke.sqlite3"):
+            raise RuntimeError("실제 SQLite 연결이 smoke 소유 경로와 다릅니다.")
+
+
+sys.addaudithook(_guard_connection)
+
 # 운영 hook을 위임하고 Full에만 실제 death 생성 관측을 설치한다.
 AT_SERVER_STARTSTOP_MODULE = "server.conf.smoke_startstop"

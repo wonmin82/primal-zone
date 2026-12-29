@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import action_e2e  # noqa: E402
-from smoke_harness import Harness, smoke_environment  # noqa: E402
+from smoke_harness import Harness, bind_database, smoke_environment  # noqa: E402
 
 
 class OwnedDatabaseTests(unittest.TestCase):
@@ -22,12 +22,13 @@ class OwnedDatabaseTests(unittest.TestCase):
             harness.run_dir = Path(directory).resolve()
             harness.env = smoke_environment(harness.run_dir, "quick", {})
             database = harness.run_dir / "evennia-smoke.sqlite3"
-            database.write_bytes(b"owned fixture")
+
             with patch("smoke_harness.fingerprint", return_value={"size": 13}) as observe:
                 with self.assertRaises(RuntimeError):
                     harness.owned_database_fingerprint()
                 observe.assert_not_called()
-                (harness.run_dir / ".primal-smoke").touch()
+                bind_database(harness.run_dir, harness.env)
+                database.write_bytes(b"owned fixture")
                 self.assertEqual(harness.owned_database_fingerprint(), {"size": 13})
                 observe.assert_called_once_with(database)
                 harness.env["PRIMAL_DB_NAME"] = "forbidden"

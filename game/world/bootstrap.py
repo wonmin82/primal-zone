@@ -52,7 +52,7 @@ def runtime_world_issues(*, installing=False):
 
     from world.actors.spawn import audit_registered_spawns
     from world.content.doors import DOORS
-    from world.doors import installation_errors, logger
+    from world.doors import installation_errors, logger, proven_installed_endpoint
 
     issues = audit_registered_spawns()
     default_home = int(settings.DEFAULT_HOME.lstrip("#"))
@@ -84,13 +84,18 @@ def runtime_world_issues(*, installing=False):
         for identity in obj.tags.get(category=EXIT_CATEGORY, return_list=True):
             exits_by_id.setdefault(identity, []).append(obj)
     expected = {f"{room}:{direction}" for room, data in ROOMS.items() for direction in data["exits"]}
-    issues.extend(f"Exit 초과: {key}" for key in sorted(exits_by_id.keys() - expected))
+    for key in sorted(exits_by_id.keys() - expected):
+        for obj in exits_by_id[key]:
+            if installing or not any(proven_installed_endpoint(obj, endpoint) for endpoint in door_endpoints):
+                issues.append(f"Exit 초과: {key} (#{obj.pk})")
     for room, definition in ROOMS.items():
         for direction, destination in definition["exits"].items():
             identity = f"{room}:{direction}"
-            if identity in door_endpoints and not installing:
-                continue
             matches = exits_by_id.get(identity, ())
+            if identity in door_endpoints and not installing:
+                if len(matches) > 1:
+                    issues.append(f"Exit 정체성 중복: {identity}")
+                continue
             if len(matches) != 1:
                 issues.append(f"Exit 정체성 누락 또는 중복: {identity}")
                 continue

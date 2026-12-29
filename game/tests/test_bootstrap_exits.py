@@ -101,6 +101,26 @@ class BootstrapExitTests(WorldCommandTest):
         existing.location = self.rooms["dock"]
         self.assert_conflict_preserves_database("태그/위치 충돌")
 
+    def test_door_identity_on_a_second_exit_blocks_ready(self):
+        from world.bootstrap import runtime_world_issues
+
+        extra = create_object(Exit, key="동", location=self.rooms["hq_concourse"], destination=self.rooms["dock"])
+        extra.tags.add("hq_concourse:동", category=EXIT_CATEGORY)
+        before = self.snapshot()
+        self.assertIn("Exit 정체성 중복: hq_concourse:동", runtime_world_issues())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unknown_exit_tag_is_local_only_for_proven_door(self):
+        from world.bootstrap import runtime_world_issues
+
+        endpoint = Door.objects.get(door_id="hq_admin_door").exit_a
+        endpoint.tags.add("unknown", category=EXIT_CATEGORY)
+        self.assertFalse(runtime_world_issues())
+        self.assertIn("Exit 초과", str(runtime_world_issues(installing=True)))
+        ordinary = search_tag("hq_concourse:북", category=EXIT_CATEGORY)[0]
+        ordinary.tags.add("extra", category=EXIT_CATEGORY)
+        self.assertIn("Exit 초과: extra", str(runtime_world_issues()))
+
     def test_preflight_is_read_only_for_valid_database(self):
         before = self.snapshot()
         validate_managed_exits()

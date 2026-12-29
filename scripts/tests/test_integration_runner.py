@@ -145,13 +145,15 @@ class IntegrationControlTests(unittest.IsolatedAsyncioTestCase):
         import sqlite3
         from contextlib import closing
 
-        (run/'.primal-smoke').touch()
+        from smoke_harness import bind_database, smoke_environment
+
+        env = smoke_environment(run, "quick", {})
+        bind_database(run, env)
         database = run/'evennia-smoke.sqlite3'
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute('CREATE TABLE retained (identity TEXT, number INTEGER, quantity INTEGER)')
             connection.execute("INSERT INTO retained VALUES ('same-uuid',3,7)")
-        return SimpleNamespace(run_dir=run, env={'PRIMAL_SMOKE_RUN_DIR': str(run),
-                               'DJANGO_SETTINGS_MODULE': 'server.conf.settings_smoke'},
+        return SimpleNamespace(run_dir=run, env=env,
                                processes=[], handles=[], graceful_stop=Mock(), start=Mock(), ready=AsyncMock())
 
     async def test_backup_restores_owned_sqlite_and_retains_stopped_original(self):
@@ -163,7 +165,13 @@ class IntegrationControlTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(dir=parent) as directory:
             run = Path(directory).resolve()
             harness = self.owned_restore_fixture(run)
+            from smoke_harness import verify_owner
+
+            before = verify_owner(run, harness.env)
             result = await restore_restart(harness)
+            after = verify_owner(run, harness.env)
+            self.assertEqual(before[:3], after[:3])
+            self.assertNotEqual(before[4], after[4])
             harness.graceful_stop.assert_called_once()
             harness.start.assert_called_once()
             harness.ready.assert_awaited_once()
@@ -185,6 +193,7 @@ class IntegrationControlTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(condition=condition):
                     marker = run/'.primal-smoke'
                     if condition == 'marker':
+                        saved = marker.read_bytes()
                         marker.unlink()
                     harness.env['PRIMAL_SMOKE_RUN_DIR'] = 'foreign' if condition == 'environment' else str(run)
                     harness.run_dir = run.parent if condition == 'foreign' else run
@@ -193,8 +202,21 @@ class IntegrationControlTests(unittest.IsolatedAsyncioTestCase):
                             await restore_restart(harness)
                         connect.assert_not_called()
                     if condition == 'marker':
-                        marker.touch()
+                        marker.write_bytes(saved)
                     harness.graceful_stop.assert_not_called()
+
+    async def test_unapproved_database_replacement_blocks_backup(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "work/smoke") as directory:
+            run = Path(directory).resolve()
+            harness = self.owned_restore_fixture(run)
+            foreign = run / "foreign"
+            foreign.touch()
+            foreign.replace(run / "evennia-smoke.sqlite3")
+            with patch("integration_e2e.sqlite3.connect") as connect:
+                with self.assertRaisesRegex(RuntimeError, "소유권"):
+                    await restore_restart(harness)
+                connect.assert_not_called()
+            harness.start.assert_not_called()
 
     async def test_live_process_after_stop_blocks_restore_and_start(self):
         parent = ROOT/'work/smoke'

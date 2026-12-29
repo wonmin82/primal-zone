@@ -30,6 +30,7 @@ def initialize(schema):
 
 
 def install(fault):
+    from django.db import connection
     from server.conf.at_initial_setup import prepare_world
     from world import bootstrap
     from world.multiplayer import after_change, world_change
@@ -44,7 +45,7 @@ def install(fault):
     def interrupt(create):
         def partial(*args, **kwargs):
             value = create(*args, **kwargs)
-            if fault == "number" or value.key == bootstrap.ROOMS["dock"]["name"]:
+            if value.key == bootstrap.ROOMS["dock"]["name"]:
                 fail()
             return value
         return partial
@@ -52,7 +53,18 @@ def install(fault):
     if fault == "create":
         target = patch.object(bootstrap, "create_object", interrupt(bootstrap.create_object))
     elif fault == "number":
-        target = patch.object(SelectionNumber.objects, "create", interrupt(SelectionNumber.objects.create))
+        table = connection.ops.quote_name(SelectionNumber._meta.db_table)
+
+        def recorded(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if sql.startswith(f"INSERT INTO {table} "):
+                assert connection.in_atomic_block and SelectionNumber.objects.exists()
+                fail()
+            return result
+
+        with connection.execute_wrapper(recorded):
+            prepare_world()
+        raise AssertionError("번호 실패 주입 미실행")
     else:
         with world_change():
             marker = prepare_world()

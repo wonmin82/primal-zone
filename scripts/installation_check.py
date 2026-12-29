@@ -22,7 +22,8 @@ def run(harness, mode):
     lines = result.stdout.strip().splitlines()
     if mode in ("create", "number", "delivery"):
         assert result.returncode and lines[-1].endswith(f"Injected: {mode}"), result.stdout
-        print("실패 주입", mode)
+        assert "T05 관리자 1, READY·실물·번호 0" in lines
+        print(lines[0], "실패 주입", mode)
     else:
         assert not result.returncode, result.stdout
         if mode not in ("history", "damage"):
