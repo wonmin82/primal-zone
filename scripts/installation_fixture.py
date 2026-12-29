@@ -132,6 +132,7 @@ def characters(credentials, create):
 def history(name):
     from copy import deepcopy
 
+    from django.conf import settings
     from django.db import transaction
     from evennia.utils.dbserialize import deserialize
     from typeclasses.explorers import Explorer
@@ -153,12 +154,16 @@ def history(name):
                 snapshot = read()
                 assert snapshot["quests"] == expected
                 hint = current_hint(snapshot)
+                if claimed and settings.PRIMAL_SMOKE_CONTENT == "normal":
+                    assert hint == "깊은 밀림 조사를 마쳤습니다."
                 if claimed and "probe" in snapshot["quests"]:
                     assert "검사 안내원" in hint
                 if claimed and "trial" in snapshot["quests"]:
                     assert "시험 안내원" in hint
                 assert deserialize(character.db.profile) == saved
         transaction.set_rollback(True)
+    if settings.PRIMAL_SMOKE_CONTENT == "normal":
+        print("T06 일반 완료 문구 일치 (독립 회귀 후 롤백)")
     print("T32 미수락 처치·보고 가능·완료 보존")
 
 
@@ -382,6 +387,8 @@ def damaged():
 
 
 def main(mode):
+    if not __debug__:
+        raise RuntimeError("설치 검사에는 assert가 필요합니다.")
     initialize(mode == "schema")
     if mode == "schema":
         empty()

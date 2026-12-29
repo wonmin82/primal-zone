@@ -1,6 +1,7 @@
 """운영 DB를 열지 않는 격리 DB 관측 경계의 회귀."""
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,92 @@ from smoke_harness import Harness, bind_database, smoke_environment  # noqa: E40
 
 
 class OwnedDatabaseTests(unittest.TestCase):
+    def test_acceptance_requires_assertions(self):
+        for name in ("installation_check", "installation_fixture", "trial_solo", "trial_snapshot", "trial_web",
+                     "trial_copy"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [sys.executable, "-B", "-O", str(ROOT / "scripts" / f"{name}.py")],
+                    cwd=directory, capture_output=True, encoding="utf-8", timeout=30,
+                    env={**os.environ, "PYTHONUTF8": "1"},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr, "최적화 모드|검사에는 assert가 필요합니다")
+                self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_interactive_requires_last_attempt_to_pass(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import trial_solo
+
+        for retry in (False, True):
+            paths = ["command", "web", "lost", "command"] + (["command"] if retry else [])
+            driver = Mock(exercise=AsyncMock(side_effect=[None, None, None, RuntimeError(), None]))
+            with (self.subTest(retry=retry), patch("builtins.input", side_effect=[*paths, "done"]),
+                  patch("importlib.reload", return_value=driver), patch("traceback.print_exc")):
+                if retry:
+                    asyncio.run(trial_solo.interactive_checks(object()))
+                else:
+                    with self.assertRaises(AssertionError):
+                        asyncio.run(trial_solo.interactive_checks(object()))
+                self.assertEqual([call.args[1] for call in driver.exercise.await_args_list], paths)
+
+    def test_trial_guards_before_setup_or_backup(self):
+        from trial_solo import SNAPSHOT, branch, finish, snapshot, trial_owner
+
+        parent = ROOT / "work/smoke"
+        parent.mkdir(parents=True, exist_ok=True)
+
+        def empty(mode, content):
+            h = Harness(mode)
+            directory = self.enterContext(tempfile.TemporaryDirectory(dir=parent))
+            h.run_dir = Path(directory).resolve()
+            h.env = smoke_environment(h.run_dir, mode, {})
+            bind_database(h.run_dir, h.env, content)
+            game = h.run_dir / "game"
+            for name in ("server/conf/smoke_support.py", "world/timing.py"):
+                (game / name).parent.mkdir(parents=True, exist_ok=True)
+                (game / name).write_bytes((ROOT / "game" / name).read_bytes())
+            if content == "trial":
+                package = game / "world/content/trial"
+                package.mkdir(parents=True)
+                (package / "__init__.py").touch()
+            return h
+
+        target = empty("full", "trial")
+        for h in (empty("full", "normal"), empty("quick", "trial")):
+            before = [each.owned_database_fingerprint() for each in (h, target)]
+            for args in ([], ["snapshot"]):
+                result = subprocess.run([sys.executable, "-B", str(SNAPSHOT), *args],
+                                        cwd=h.run_dir / "game", env=h.env, capture_output=True,
+                                        encoding="utf-8", timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("시험 전용 full", result.stderr)
+            with self.assertRaisesRegex(RuntimeError, "시험 전용 full"):
+                snapshot(h)
+            with self.assertRaisesRegex(RuntimeError, "시험 전용 full"):
+                branch(h, target)
+            self.assertEqual(before, [each.owned_database_fingerprint() for each in (h, target)])
+
+        source = empty("full", "trial")
+        before = [each.owned_database_fingerprint() for each in (source, target)]
+        with self.assertRaisesRegex(RuntimeError, "정상 종료"):
+            branch(source, target)
+        source.processes = [(name, Mock(**{"poll.return_value": 0})) for name in ("server", "portal")]
+        for invalid in (source, target, Harness("quick")):
+            with self.assertRaisesRegex(RuntimeError, "새 full"):
+                branch(source, invalid)
+        self.assertEqual(before, [each.owned_database_fingerprint() for each in (source, target)])
+        credentials = source.run_dir / "browser-credentials.json"
+        credentials.touch()
+        log = source.run_dir / "setup.log"
+        log.touch()
+        finish(source, trial_owner(source), False)
+        self.assertFalse(credentials.exists())
+        self.assertTrue(log.exists())
+        self.assertEqual(before[0], source.owned_database_fingerprint())
+
     def test_only_marked_owned_database_is_hashed(self):
         parent = ROOT / "work" / "smoke"
         parent.mkdir(parents=True, exist_ok=True)

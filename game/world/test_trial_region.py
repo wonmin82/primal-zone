@@ -13,6 +13,11 @@ GAME = Path(__file__).resolve().parents[1]
 
 class TrialProcessTests(TestCase):
     def test_real_extension(self):
+        from world.content.validation.literals import literal_errors
+
+        source = GAME / "tests/trial/region.py"
+        data = source.read_bytes()
+        self.assertEqual(literal_errors(data.decode("utf-8"), str(source)), [])
         # Keep the source checkout and the default import path free of trial content.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -20,7 +25,7 @@ class TrialProcessTests(TestCase):
                             ignore=shutil.ignore_patterns("__pycache__", "probe.py"))
             package = root / "world/content/trial"
             package.mkdir()
-            shutil.copyfile(GAME / "tests/trial/region.py", package / "__init__.py")
+            (package / "__init__.py").write_bytes(data)
             subprocess.run(
                 [sys.executable, "-m", "world.test_trial_region"], cwd=root, check=True,
                 env={**os.environ, "PYTHONPATH": str(GAME),

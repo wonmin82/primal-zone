@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from time import monotonic
 
-from smoke import Client, route
+from smoke import STATE_TIMEOUT, Client, route
 from smoke_harness import Harness, bind_database
 
 FIXTURE = Path(__file__).with_name("installation_fixture.py").resolve()
@@ -35,11 +35,40 @@ def run(harness, mode):
         print(*lines, sep="\n")
 
 
-async def login(harness, first):
+async def normal_frames(kind, args):
+    # Check web payloads without recording user text, tokens or credentials.
+    if kind in ("pz_state", "text", "pz_log"):
+        content = json.dumps(args, ensure_ascii=False)
+        if kind == "pz_log":
+            content += "".join(part["text"] for part in args[0]["segments"])
+        forbidden = ("trial", "시험 유적", "시험 입구", "시험 통로", "시험실", "시험 안내원", "시험 표식",
+                     "시험 임무", "경비룡", "검사 안내원")
+        if any(word in content for word in forbidden):
+            raise AssertionError(f"T06 일반 {kind} 응답에 시험 콘텐츠 노출")
+    return False
+
+
+async def normal_public(client):
+    await route(client, (("남", "hq_concourse"), ("서", "dock")))
+    assert "action_controls" in client.state and "hint" in client.state
+    assert any(row["name"] == "윤대장" and row["actions"] for row in client.state["interactables"])
+    for command, expected in (("지도 목록", "방문한 장소만 표시"), ("임무", "통신탑 복구"),
+                              ("윤대장에게 임무 말", "〈수락〉")):
+        while not client.messages.empty():
+            client.messages.get_nowait()
+        await client.send("text", [command])
+        async with asyncio.timeout(STATE_TIMEOUT):
+            while expected not in await client.messages.get():
+                pass
+
+
+async def login(harness, first, *, final=False):
     harness.start()
     await harness.ready()
     for index, credentials in enumerate(harness.credentials[:2]):
         client = Client(*credentials, harness.ws_url)
+        if harness.env["PRIMAL_SMOKE_CONTENT"] == "normal":
+            client.drop_frame = normal_frames
         try:
             state = await client.open()
             assert state["zone"] == "staging_room"
@@ -47,11 +76,12 @@ async def login(harness, first):
                 await route(client, (("남", "hq_concourse"), ("서", "dock")))
                 state = await client.act("윤대장에게 수락 말", lambda s: "정비기록" in s["quest"])
             assert ("정비기록" in state["quest"]) == (index == 0)
-            if harness.env["PRIMAL_SMOKE_CONTENT"] == "normal":
-                payload = json.dumps(state, ensure_ascii=False)
-                assert not any(text in payload for text in ("검사 안내원", "시험 안내원", "시험 통로", "trial_"))
+            if final and index == 1:
+                await normal_public(client)
         finally:
             await client.close()
+        if client.error:
+            raise client.error
     await asyncio.to_thread(harness.graceful_stop)
     harness.processes.clear()
     harness.handles.clear()
@@ -154,7 +184,12 @@ def main():
         for key in ("actions", "bindings"):
             assert first[key] == second[key]
         same(first, run(normal, "restart"))
-        print("T02 T06 T30 일반 → 시험 → 일반, 일반 DB 불변")
+        print("T02 T06 T30 일반 → 시험 → 일반, 교차 검사 직후 일반 DB 지문 불변")
+        if content == "trial":
+            asyncio.run(login(normal, False, final=True))
+            same(first, run(normal, "restart"))
+            run(normal, "history")
+            print("T06 T11 최종 일반 실서버 재로그인·지도 목록·임무·대화·웹 행동·힌트 시험 노출 0")
     finally:
         for harness in (normal, extra):
             harness.stop()

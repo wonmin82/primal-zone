@@ -15,6 +15,9 @@ from phase7c_fresh import FreshClient, FreshCloseout
 from smoke import Scenario, count_item, route, travel_to
 from smoke_harness import SETUP_TIMEOUT, Harness, verify_owner
 
+if not __debug__:
+    raise SystemExit("최적화 모드에서는 인수 검사를 실행할 수 없습니다.")
+
 SNAPSHOT = Path(__file__).with_name("trial_snapshot.py").resolve()
 DOCK = (("남", "hq_concourse"), ("서", "dock"))
 RIDGE = (("북", "grass"), ("북", "trail"), ("북", "marsh"), ("북", "ridge"))
@@ -25,8 +28,16 @@ HERO, OTHER = "검증가", "검증나"
 PATHS = ("command", "web", "lost")
 
 
+def trial_owner(harness):
+    owner = verify_owner(harness.run_dir, harness.env)
+    if (owner[1] != "trial" or harness.mode != "full" or harness.env.get("PRIMAL_SMOKE_MODE") != "full"
+            or not (harness.run_dir / "game/world/content/trial/__init__.py").is_file()):
+        raise RuntimeError("시험 전용 full 구성만 허용합니다.")
+    return owner
+
+
 def snapshot(harness):
-    verify_owner(harness.run_dir, harness.env)
+    trial_owner(harness)
     result = subprocess.check_output([sys.executable, str(SNAPSHOT), "snapshot"],
                                      cwd=harness.run_dir / "game", env=harness.env,
                                      encoding="utf-8", timeout=SETUP_TIMEOUT)
@@ -38,6 +49,21 @@ def assets(record):
     for item, count in record["items"].values():
         quantities[item] += count
     return record["xp"], record["credits"], quantities
+
+
+def balance(record):
+    xp, chips, items = assets(record)
+    return [items["bandage"], xp, chips]
+
+
+def managed(record, tag):
+    identity, = [pk for pk, key, _ in record["objects"] if key == tag]
+    return identity
+
+
+def verify_target(player, name, identity):
+    row, = [item for item in player.state["interactables"] if item["name"] == name]
+    assert row["look_action"]["roles"]["subject"][0]["identity"] == str(identity)
 
 
 async def logout(player):
@@ -60,7 +86,7 @@ class Expedition(FreshCloseout):
         p = self.first
         before = p.state["credits"]
         await self.kill(name)
-        await p.act("시체에서 모두 가져", lambda s: s["credits"] > before)
+        await p.act("모든 시체에서 모두 가져", lambda s: s["credits"] > before)
 
     async def rest(self):
         p = self.first
@@ -75,24 +101,50 @@ class Expedition(FreshCloseout):
         await p.act("귀환", lambda s: s["zone"] == "support_roof")
         await self.floor(p, "5층", "support_5f_c")
         await travel_to(p, "weapon_shop")
-        await p.act("절단마체테 구매", lambda s: count_item(s, "cutting_machete") == 1)
+        await p.act("절단마체테 사", lambda s: count_item(s, "cutting_machete") == 1)
         await self.equipment_change("explorer_machete", equip=False)
         await self.equipment_change("cutting_machete")
         await travel_to(p, "armor_shop")
-        await p.act("강화방호조끼 구매", lambda s: count_item(s, "reinforced_vest") == 1)
+        await p.act("강화방호조끼 사", lambda s: count_item(s, "reinforced_vest") == 1)
         await self.equipment_change("expedition_workwear", equip=False)
         await self.equipment_change("reinforced_vest")
+
+    async def illuminate(self, *, collect=False):
+        p = self.first
+        if collect:
+            assert p.state["zone"] == "wreck" and count_item(p.state, "flashlight") == 0
+            batteries = count_item(p.state, "battery")
+            await p.act("비상장비함 조사", lambda s: count_item(s, "flashlight") == 1
+                        and count_item(s, "battery") == batteries + 2)
+            await p.act("탐사용손전등에 건전지 넣어", lambda s: count_item(s, "battery") == batteries + 1)
+        light = p.state["observation"]["light_source"]
+        assert light["id"] == "flashlight" and not light["active"]
+        if not light["remaining_minutes"]:
+            assert count_item(p.state, "battery")
+            await p.act("탐사용손전등에 건전지 넣어", lambda s: s["observation"]["light_source"]["remaining_minutes"])
+        await p.act("탐사용손전등 켜", lambda s: s["observation"]["light_source"]["active"])
+        view = p.state["observation"]
+        light = view["light_source"]
+        assert light["power_source"]["id"] == "battery" and light["remaining_minutes"] > 0
+        assert view["effective_visibility"]["id"] == "clear"
+        self.scenario.report("light", (p.state["zone"], collect, light["remaining_minutes"], "clear"))
 
     async def tower(self):
         p = self.first
         await route(p, DOCK)
         await p.act("윤대장에게 수락 말", lambda s: "정비기록" in s["quest"])
-        await route(p, (("북", "grass"), ("북", "trail"), ("동", "office")))
+        await route(p, (("북", "grass"), ("동", "wreck")))
+        await self.illuminate(collect=True)
+        await route(p, (("서", "grass"), ("북", "trail"), ("동", "office")))
         await p.act("정비기록 조사", lambda s: "발전기 수리" in s["quest"])
         await route(p, (("서", "trail"), ("남", "grass"), ("동", "wreck")))
         await p.act("보급상자 조사", lambda s: count_item(s, "generator_repair_part") == 3)
         await route(p, (("서", "grass"), ("북", "trail"), ("동", "office"), ("동", "generator")))
         await p.act("발전기 수리", lambda s: count_item(s, "generator_repair_part") == 0)
+        await p.act("귀환", lambda s: s["zone"] == "support_roof")
+        await self.floor(p, "4층", "support_4f_c")
+        await travel_to(p, "survival_training_room")
+        await p.act("체질 4 배분", lambda s: s["max_hp"] == 76)
         await self.rest()
         # A full circuit yields 84 chips even without random item drops.
         for lap in range(5):
@@ -102,10 +154,16 @@ class Expedition(FreshCloseout):
             await self.hunt("어린청소룡")
             await route(p, (("서", "grass"), ("북", "trail")))
             await self.hunt("갈퀴사냥룡")
+            if p.state["hp"] < 60:
+                await self.rest()
+                await route(p, RIDGE[:2])
             await route(p, (("동", "office"), ("동", "generator")))
             await self.hunt("고장난경비기")
-            await self.rest()
-            await route(p, RIDGE[:3])
+            if p.state["hp"] < 90 or p.state["mental"] < 16:
+                await self.rest()
+                await route(p, RIDGE[:3])
+            else:
+                await route(p, (("서", "office"), ("서", "trail"), ("북", "marsh")))
             await self.hunt("갈퀴사냥룡")
             await self.hunt("고장난경비기")
             if lap == 1:
@@ -154,7 +212,8 @@ class Expedition(FreshCloseout):
         for player in initial["players"].values():
             assert not any(any(q.values()) for q in player["quests"].values())
             assert assets(player) == (0, 20, {"explorer_machete": 1, "expedition_workwear": 1, "bandage": 3})
-        self.scenario.report("starter", initial["players"])
+        self.scenario.report("starter", [(row["account"], row["id"], balance(row))
+                                         for row in initial["players"].values()])
         await logout(self.second)
         await self.tower()
         await self.jungle()
@@ -169,11 +228,27 @@ class Expedition(FreshCloseout):
     async def trial(self):
         p = self.first
         p.registered = True
-        original = (await self.read())["players"]
-        assert (await p.open())["zone"] == "staging_room"
-        await route(p, ENTRY)
+        baseline = await self.read()
+        original = baseline["players"]
+        guide = managed(baseline, "trial_entry:guide")
+        marker = managed(baseline, "trial_marker")
+        guard = managed(baseline, "trial_chamber:guard")
+        state = await p.open()
+        assert state["zone"] == "staging_room" and "시험 안내원" in state["quest"]
+        if count_item(state, "flashlight"):
+            await self.illuminate()
+            await route(p, ENTRY)
+        else:
+            await route(p, DOCK + (("북", "grass"), ("동", "wreck")))
+            await self.illuminate(collect=True)
+            await route(p, (("서", "grass"),) + ENTRY[len(DOCK) + 1:])
+        prepared = (await self.read())["players"][HERO]
+        assert balance(prepared) == balance(original[HERO])
+        verify_target(p, "시험 안내원", guide)
+        await p.expect_text("시험 안내원에게 안녕 말", "시험 통로 조사")
         await p.act("시험 안내원에게 수락 말", lambda s: "시험 표식" in s["quest"])
         await route(p, GALLERY)
+        verify_target(p, "시험 표식", marker)
         pair = {e["label"]: e["id"] for e in p.state["enemies"]}
         assert set(pair) == {"어린청소룡 1", "어린청소룡 2"} and len(set(pair.values())) == 2
         for label in pair:
@@ -184,22 +259,45 @@ class Expedition(FreshCloseout):
         assert inspected["players"][OTHER] == original[OTHER]
         hero = inspected["players"][HERO]
         assert hero["quests"]["trial"] == dict(started=True, inspected=True, boss_defeated=False, claimed=False)
-        assert assets(hero) == assets(original[HERO])
+        assert assets(hero) == assets(prepared)
         await p.expect_text("시험 표식 조사", "이미 시험 표식을 조사했습니다")
-        assert await self.read() == inspected
+        repeated = await self.read()
+        assert repeated == inspected
         await logout(p)
-        assert (await p.open())["zone"] == "staging_room" and "경비룡" in p.state["quest"]
+        state = await p.open()
+        assert state["zone"] == "staging_room" and "경비룡" in state["quest"]
+        await self.illuminate()
         await route(p, ENTRY + GALLERY)
         assert {e["label"]: e["id"] for e in p.state["enemies"]} == pair
         await route(p, (("동", "trial_chamber"),))
-        await self.hunt("경비룡")
+        assert [e["id"] for e in p.state["enemies"]] == [guard]
+        await self.kill("경비룡")
+        combat = (await self.read())["players"][HERO]
+        assert (combat["xp"], combat["credits"]) == (hero["xp"] + 22, hero["credits"])
+        await p.act("시체에서 모두 가져", lambda s: s["credits"] == hero["credits"] + 8)
+        loot = (await self.read())["players"][HERO]
+        assert assets(loot) == (combat["xp"], combat["credits"] + 8, assets(combat)[2])
         assert "보고" in p.state["quest"]
         await route(p, (("서", "trial_gallery"), ("서", "trial_entry")))
+        verify_target(p, "시험 안내원", guide)
         before = (await self.read())["players"][HERO]
+        assert assets(before) == assets(loot)
         xp, chips, items = assets(before)
         assert (xp, chips) == (hero["xp"] + 22, hero["credits"] + 8)
         assert before["quests"]["trial"]["boss_defeated"] and not before["quests"]["trial"]["claimed"]
+        def deliveries():
+            logs = [(row["kind"], "".join(segment["text"] for segment in row["segments"]))
+                    for row in p.semantic_logs]
+            return (sum(kind == "chat" and "시험 안내원: 탐사를 마쳤습니다. 수고했습니다." in text
+                        for kind, text in logs),
+                    sum("받은 보상: 붕대 1개" in text for _, text in logs))
+
+        p.semantic_logs.clear()
+        while not p.messages.empty():
+            p.messages.get_nowait()
         await p.act("시험 안내원에게 보고 말", lambda s: s["quest"] == "시험 통로 조사를 마쳤습니다.")
+        await p.wait_message("받은 보상: 붕대 1개")
+        assert deliveries() == (1, 1)
         after = await self.read()
         saved = after["players"][HERO]
         assert assets(saved) == (xp, chips, items + Counter(bandage=1))
@@ -207,17 +305,32 @@ class Expedition(FreshCloseout):
         for q in ("radio_tower", "deep_jungle"):
             assert saved["quests"][q] == original[HERO]["quests"][q]
         assert after["players"][OTHER] == original[OTHER]
-        await p.expect_text("시험 안내원에게 보고 말", "해당 키워드를 사용할 수 없습니다")
-        await p.expect_text("시험 안내원에게 재발급 말", "해당 키워드를 사용할 수 없습니다")
-        assert await self.read() == after
-        self.scenario.report("T29", (pair, assets(hero), assets(before), assets(saved)))
+        for keyword, denial in (("보고", "해당 키워드를 사용할 수 없습니다"),
+                                ("출입증", "그 질문은 잘 이해하지 못했습니다"),
+                                ("재발급", "그 질문은 잘 이해하지 못했습니다")):
+            await p.expect_text(f"시험 안내원에게 {keyword} 말", denial)
+            refused = await self.read()
+            assert refused == after, keyword
+            self.scenario.report("T24", (keyword, "거부", balance(saved), "두 캐릭터 불변"))
+        counts = deliveries()
+        assert counts == (1, 1)
+        self.scenario.report("T51", dict(public_completion=counts[0], private_reward=counts[1]))
         await logout(p)
         await self.scenario.harness.restart()
-        assert await self.read() == after
-        assert (await p.open())["quest"] == "시험 통로 조사를 마쳤습니다."
+        restarted = await self.read()
+        assert restarted == after
+        state = await p.open()
+        assert state["quest"] == "시험 통로 조사를 마쳤습니다."
+        await self.illuminate()
         await logout(p)
-        assert await self.read() == after
-        self.scenario.report("T03", (after["world"], len(after["objects"]), len(after["numbers"]), saved))
+        final = await self.read()
+        assert final == after and deliveries() == counts
+        self.scenario.report("T03", (after["world"], len(after["objects"]), len(after["numbers"]), pair))
+        self.scenario.harness.evidence = dict(
+            account=hero["account"], hero=hero["id"], witness=original[OTHER]["id"], guide=guide,
+            start=balance(hero), combat=balance(combat), loot=balance(loot), before=balance(before),
+            after=balance(saved), final=balance(final["players"][HERO]))
+
 
 
 async def play(harness, stage):
@@ -233,41 +346,106 @@ async def play(harness, stage):
     await asyncio.to_thread(harness.graceful_stop)
 
 
+def stopped_source(source):
+    owner = trial_owner(source)
+    if ({name for name, _ in source.processes} != {"portal", "server"}
+            or any(p.poll() != 0 for _, p in source.processes)):
+        raise RuntimeError("원본의 정상 종료를 확인할 수 없습니다.")
+    return owner
+
+
 def branch(source, fork):
-    assert source.processes and all(p.returncode == 0 for _, p in source.processes)
+    original = stopped_source(source)
+    if fork is source or fork.mode != "full" or fork.run_dir is not None or fork.processes:
+        raise RuntimeError("새 full 실행기만 사본을 만들 수 있습니다.")
     before = source.owned_database_fingerprint()
-    fork.prepare(SNAPSHOT, content="trial")
-    verify_owner(fork.run_dir, fork.env)
-    assert not fork.processes and source.run_dir != fork.run_dir
+    origin = snapshot(source)
+    fork.prepare(SNAPSHOT.with_name("trial_copy.py"), content="trial")
+    destination = trial_owner(fork)
+    if (stopped_source(source) != original or fork.processes or original[0] == destination[0]
+            or original[-2:] == destination[-2:]):
+        raise RuntimeError("정지된 별도 소유 DB가 필요합니다.")
     with closing(sqlite3.connect((source.run_dir / "evennia-smoke.sqlite3").as_uri() + "?mode=ro", uri=True)) as src:
         with closing(sqlite3.connect((fork.run_dir / "evennia-smoke.sqlite3").as_uri() + "?mode=rw", uri=True)) as dst:
             src.backup(dst)
-    verify_owner(fork.run_dir, fork.env)
-    assert source.owned_database_fingerprint() == before and snapshot(source) == snapshot(fork)
+    if trial_owner(fork) != destination or stopped_source(source) != original:
+        raise RuntimeError("복사 중 DB 소유권이 바뀌었습니다.")
+    copied = snapshot(fork)
+    fingerprint = source.owned_database_fingerprint()
+    assert fingerprint == before and origin == copied
     fork.credentials = source.credentials[:2]
+
+
+def finish(harness, owner, success):
+    try:
+        harness.stop()
+    finally:
+        if harness.run_dir is not None and hasattr(harness, "env"):
+            verified = trial_owner(harness)
+            if owner is not None and owner != verified:
+                raise RuntimeError("정리 전 소유권이 바뀌었습니다.")
+            (harness.run_dir / "browser-credentials.json").unlink(missing_ok=True)
+    if success:
+        if owner is None or stopped_source(harness) != owner or not getattr(harness, "browser_processes_stopped", True):
+            raise RuntimeError("종료 확인 실패로 진단 자료를 보존합니다.")
+        harness.discard()
+    elif harness.run_dir is not None:
+        print("실패 자료 보존", harness.run_dir, flush=True)
 
 
 async def exercise(source, path):
     fork = Harness("full")
+    owner, success = None, False
     try:
         await asyncio.to_thread(branch, source, fork)
+        owner = trial_owner(fork)
         print(path, fork.run_dir, flush=True)
         if path == "command":
             await play(fork, Expedition.trial)
+            evidence = fork.evidence
         else:
+            import tempfile
+
             from trial_web import run_web
 
-            await run_web(fork, lost=path == "lost")
+            with tempfile.TemporaryDirectory() as cache:
+                fork.env.pop("PYTHONDONTWRITEBYTECODE", None)
+                fork.env["PYTHONPYCACHEPREFIX"] = cache
+                evidence = await run_web(fork, lost=path == "lost")
+        print("T23/T29", path, json.dumps(evidence), flush=True)
+        if hasattr(source, "reference"):
+            assert evidence == source.reference, (path, evidence, source.reference)
+        else:
+            source.reference = evidence
+        success = True
     finally:
-        fork.stop()
-        if fork.run_dir and (fork.run_dir / ".primal-smoke").is_file():
-            fork.discard()
+        finish(fork, owner, success)
+
+
+async def interactive_checks(source):
+    # Reload the driver for an explicit retry after repairing a failed assertion.
+    import importlib
+
+    import trial_solo
+
+    passed = set()
+    while (path := input("command / web / lost / done > ").strip()) != "done":
+        if path in PATHS:
+            passed.discard(path)
+            try:
+                await importlib.reload(trial_solo).exercise(source, path)
+                passed.add(path)
+            except Exception:
+                traceback.print_exc()
+    assert passed == set(PATHS), passed
 
 
 async def main(interactive):
     source = Harness("full")
+    owner, success = None, False
     try:
         await asyncio.to_thread(source.prepare, SNAPSHOT, content="trial")
+        owner = trial_owner(source)
         print("solo", source.run_dir, flush=True)
         with (source.run_dir / "game/server/conf/settings_smoke.py").open("a", encoding="utf-8") as stream:
             stream.write("\nNEW_ACCOUNT_REGISTRATION_ENABLED = True\n")
@@ -275,20 +453,12 @@ async def main(interactive):
         if not interactive:
             for path in PATHS:
                 await exercise(source, path)
+            success = True
             return
-        passed = set()
-        while (path := input("command / web / lost / done > ").strip()) != "done":
-            if path in PATHS:
-                try:
-                    await exercise(source, path)
-                    passed.add(path)
-                except Exception:
-                    traceback.print_exc()
-        assert passed == set(PATHS), passed
+        await interactive_checks(source)
+        success = True
     finally:
-        source.stop()
-        if source.run_dir and (source.run_dir / ".primal-smoke").is_file():
-            source.discard()
+        finish(source, owner, success)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,13 @@
 """시험 전용 신규 설치와 동일 DB 재기동의 읽기 전용 비교 자료."""
 
 import json
+import os
 import sys
 
 from installation_fixture import initialize
+
+if not __debug__:
+    raise SystemExit("최적화 모드에서는 인수 검사를 실행할 수 없습니다.")
 
 
 def setup():
@@ -44,6 +48,8 @@ def snapshot():
         assert marker.db.status == "ready"
         players = {}
         for player in Explorer.objects.all():
+            if player.pk == 1:
+                continue
             raw = deserialize(player.db.profile)
             assert raw["version"] == 14 and raw["quests"].keys() == QUESTS.keys()
             players[player.key] = {
@@ -67,11 +73,24 @@ def snapshot():
         }
 
 
+def validate_request(setup_requested):
+    from server.conf.smoke_support import owned_run
+
+    run, content = owned_run()
+    if content != "trial" or os.environ.get("PRIMAL_SMOKE_MODE") != "full":
+        raise RuntimeError("시험 전용 full 구성만 허용합니다.")
+    if setup_requested and ((run / "evennia-smoke.sqlite3").stat().st_size or
+                            any((run / name).exists() for name in ("portal.pid", "server.pid"))):
+        raise RuntimeError("정지한 빈 시험 DB만 설치할 수 있습니다.")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["snapshot"]):
+        raise SystemExit("사용법: trial_snapshot.py [snapshot]")
+    validate_request(len(sys.argv) == 1)
     if len(sys.argv) == 1:
         initialize(True)
         setup()
     else:
-        assert sys.argv[1:] == ["snapshot"]
         initialize(False)
         print(json.dumps(snapshot(), ensure_ascii=False))

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 import secrets
 import shutil
 import signal
@@ -109,9 +110,16 @@ class Harness:
         else:
             probe.unlink()
         if content == "trial":
+            # Load the standalone AST checker without importing a registry in the parent.
+            checker = runpy.run_path(str(ROOT / "game/world/content/validation/literals.py"))
+            source = ROOT / "game/tests/trial/region.py"
+            data = source.read_bytes()
+            issues = checker["literal_errors"](data.decode("utf-8"), str(source))
+            if issues:
+                raise ValueError("\n".join(issues))
             target = game / "world/content/trial"
             target.mkdir()
-            shutil.copyfile(ROOT / "game/tests/trial/region.py", target / "__init__.py")
+            (target / "__init__.py").write_bytes(data)
         (game / "server" / "logs").mkdir()
         (game / "server" / "conf" / "secret_settings.py").write_text(
             f"SECRET_KEY = {secrets.token_urlsafe(48)!r}\n", encoding="utf-8")
