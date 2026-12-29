@@ -313,17 +313,16 @@ def traverse(context):
     caller = context.caller
     identity = context.arguments["exit_id"]
     selected = Exit.objects.select_for_update().filter(pk=identity, db_location_id=caller.db_location_id).first()
-    if caller.location is None or selected is None or not selected.destination:
-        raise rules.RuleError("출구를 이용할 수 없습니다.")
-    if context.invocation.origin == "web" and not selected.access(caller, "view"):
-        raise rules.RuleError("출구를 이용할 수 없습니다.")
-    if not any([command.access(caller, "cmd") for command in selected.create_exit_cmdset(selected) if command.is_exit]):
-        raise rules.RuleError("출구를 이용할 수 없습니다.")
-    if not selected.access(caller, "traverse"):
-        if selected.db.err_traverse:
-            return ActionResult(ResultStatus.REFUSED, messages=(selected.db.err_traverse,))
-        selected.at_failed_traverse(caller)
-        return ActionResult(ResultStatus.REFUSED)
+    from world.access import UNAVAILABLE, permission_block, visible_exit
+
+    if not visible_exit(caller, selected):
+        raise rules.RuleError(UNAVAILABLE)
+    denied = permission_block(caller, selected)
+    if denied:
+        if not selected.access(caller, "traverse") and not selected.db.err_traverse:
+            selected.at_failed_traverse(caller)
+            return ActionResult(ResultStatus.REFUSED)
+        return ActionResult(ResultStatus.REFUSED, messages=(denied.reason,))
     origin = caller.location
     destination = selected.destination
     traversed = selected.at_traverse(caller, destination)

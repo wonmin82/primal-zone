@@ -4,6 +4,13 @@ from world.actors.hostile_content import enemy_view
 
 ENEMIES = enemy_view(('dartclaw', 'shellback', 'stalker', 'jungle_apex'))
 
+ENTRY = {
+    "quest": "radio_tower",
+    "flag": "claimed",
+    "message": "먼저 통신탑 복구 임무를 마치고 윤대장에게 보고하세요.",
+    "observe_message": "이어지는 길 너머는 아직 자세히 살펴볼 수 없다.",
+}
+
 ROOMS = {
     "jungle_edge": {
         "name": "밀림 입구",
@@ -13,12 +20,6 @@ ROOMS = {
         "desc": "통신탑 뒤편 길이 빽빽한 밀림으로 이어진다. 선발대가 남긴 발자국이 젖은 흙 위에 남아 있다.",
         "hints": [{"target": "pathfinder", "intent": "greeting"}],
         "exits": {"남": "ridge", "북": "jungle_watch", "동": "jungle_road", "서": "jungle_fen"},
-        "requires": {
-            "quest": "radio_tower",
-            "flag": "claimed",
-            "message": "먼저 통신탑 복구 임무를 마치고 윤대장에게 보고하세요.",
-            "observe_message": "이어지는 길 너머는 아직 자세히 살펴볼 수 없다.",
-        },
     },
     "jungle_watch": {
         "name": "버려진 관측소",

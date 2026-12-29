@@ -12,12 +12,12 @@ Phase 6 현재 상태: cutover 후 일반 gameplay는 native ItemEntity만 사�
 
 ## 공간 접근과 이동 경로
 
-`world.access.can_enter(character, destination)`은 read-only다. 단일 판정 helper `entry_message()`가 available → 실제 출입증 → 기존 requires quest/flag 순으로 검사한다. availability=false인 시설은 출입증이 있어도 닫혀 있으며 특수 출입증 보유자에게 `출입 권한은 확인되지만 시설은 아직 폐쇄되어 있다.`를 표시한다. quest claimed 자체나 일행원/리더의 출입증은 접근권이 아니다. 제한은 목적지 진입에만 적용해 제한실에서 일반 복도로 나가는 것은 허용한다.
+`world.access.can_enter(character, destination)`은 read-only다. 목적지의 시설 가용성 → 실물 출입증 → 지역 → 방 순으로 검사한다. availability=false인 시설은 출입증이 있어도 닫혀 있으며 특수 출입증 보유자에게 `출입 권한은 확인되지만 시설은 아직 폐쇄되어 있다.`를 표시한다. quest claimed 자체나 일행원/리더의 출입증은 접근권이 아니다. 제한은 목적지 진입에만 적용해 제한실에서 일반 복도로 나가는 것은 허용한다.
 
 | 실제 경로 | 공통 접근 연결 | 범위 |
 | --- | --- | --- |
-| 방향 Exit.at_traverse | blocked_exits → can_enter → traverse | Web 방향 버튼도 동일 서버 명령 |
-| Explorer.at_pre_move / move_to | can_enter, 기존 combat/회복/visited 경계 | 직접 gameplay destination 이동도 검사 |
+| 방향 Exit.at_traverse | 현재 위치·열람·명령·통행 권한과 movement_block | Web 방향 버튼도 동일 서버 명령 |
+| Explorer.at_pre_move / move_to | movement_block 재검사 후 회복·방문 처리 | 직접 gameplay destination 이동도 검사 |
 | elevator.board/disembark | player.move_to → at_pre_move | 승강기·현재 선택한 층 이동 |
 | 귀환 | move_to(support_roof) → at_pre_move | 기존 public 옥상 의미 유지 |
 | defeat | Enemy.receive_attack의 move_to(infirmary, move_type=defeat) | 기존 public 강제 복귀 의미 유지 |
@@ -25,6 +25,10 @@ Phase 6 현재 상태: cutover 후 일반 gameplay는 native ItemEntity만 사�
 | party | 각 Explorer의 이동 | collective party movement 기능 없음, 개인별 검사 |
 | 로그인/재로그인 | 시스템 location=staging_room | public 배치, 사용자 접근 판정 추가 없음 |
 | bootstrap/admin/cache rollback | 내부 공간 배치/복구 | 사용자 credential 검사 강제 없음 |
+
+지역과 방의 `requires`는 임무 ID(`quest`), 진행 키(`flag`), 거절 문구(`message`)를 선언한다. 같은 임무에서 추가로 필요한 키는 `also`에 나열한다. 깊은 밀림 전체에는 통신탑 보고가 필요하고 연구구역 외곽에는 개문도 필요하다. 기존 사망 정산과 보고의 개인 자격은 별도다.
+
+공개 폐쇄 방향은 출구 없이 방의 안내를 표시한다. 숨은 출구는 없는 방향처럼 처리한다. 공개 출구의 시설·방향 폐쇄, 문 잠김·닫힘, 실물 출입증 부족, 지역 조건, 방 조건, 전투 중 이동 제한 중 첫 사유를 사용한다. 방향 버튼은 방향 문자열을 보내며 구조화 요청도 실행 시 다시 검사한다. 정찰은 방문을 기록하지 않는다. 전투는 정찰을 막지 않으며 명시적으로 투명한 경계만 진행 조건 너머를 볼 수 있다. 문과 열람 제한은 유지한다.
 
 기존 ridge 등 `requires`의 message/observe_message와 Exit 관찰 조건은 유지한다. 실제 gameplay 자동 teleport는 귀환 외에 별도로 없다. 일반 move_to의 move_hooks=False를 사용하는 관리자/시스템 relocation은 사용자 명령 경로가 아니다.
 

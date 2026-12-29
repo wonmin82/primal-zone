@@ -111,8 +111,8 @@ class RegistryTests(TestCase):
 
 # af8f59e의 삽입 순서를 포함한 JSON 지문. 현재 선언에서 자동 갱신하지 않는다.
 BASELINE = {
-    "REGIONS": (3, "b4f0b2090c4293bd17b6bb6d2a8f7ca8df76b091d50ebf32653edc9319f1890d"),
-    "ROOMS": (67, "d8a1e78b2f599c51931e2b397ac6a6f1b3dc5ae6d7c5feb84256f32858586829"),
+    "REGIONS": (3, "c9c46cab937a6135e9be9c8c0b92eb0318fa8194a704211ee79ba9a0b9c14d8e"),
+    "ROOMS": (67, "45809501cdc0b115e92a66150d72d7759dc23172990df26193e18f16fbff7986"),
     "ROOM_REGION": (67, "51b05fa2ecb5eb8523b4c4f79dfe8fc7bc919a8cfd31fa307ebf5eed4dbd6daf"),
     "REGION_ENEMIES": (2, "9d55f7f9f250c01b0319bb7d5d02cfe9da2a9cdb91304214a223c16e2e8823f4"),
     "ENEMIES": (8, "a7f69d5b7d54526ef451c2d8f5625b8e6bcecd7656444b937b41518afd87f609"),
@@ -127,3 +127,13 @@ BASELINE = {
     "exports": (19, "b8c97d76cb39858a8bde72c0e4bac0c59e9b4d77de7e196a55738a62b74d8791"),
     "exits": (144, "7c964dd953d9294ec19ed6dfc693828bba3f59506aba6ebcd38e74677b831b37"),
 }
+
+
+class AccessDeclarationTests(TestCase):
+    def test_region_and_room_flags_and_messages(self):
+        regions = deepcopy(DECLARATIONS)
+        regions[-1].metadata["requires"]["message"] = " "
+        regions[-1].rooms["jungle_gate"]["requires"]["also"] = ("absent",)
+        issues = "\n".join(inspect(*regions).issues)
+        self.assertIn("regions/deep_jungle/requires/message", issues)
+        self.assertIn("rooms/jungle_gate/requires/also", issues)

@@ -9,9 +9,9 @@ for allowing Characters to traverse the exit to its destination.
 
 from evennia.objects.objects import DefaultExit, ExitCommand
 from world import text as ft
-from world.content import ROOMS
+from world.access import Block, Restriction, entry_restriction, movement_block, visible_exit
 from world.distant_presentation import DistantViewContext, direction_phrase
-from world.navigation import blocked_exit_message, entry_block
+from world.navigation import blocked_exit_message
 from world.selection_numbers.mixins import NumberedObjectMixin
 
 from .objects import ObjectParent
@@ -49,37 +49,35 @@ class Exit(NumberedObjectMixin, ObjectParent, DefaultExit):
             except rules.RuleError as error:
                 traversing_object.msg(ft.text(ft.token("error", str(error)), kind="error"))
                 return False
-        message = blocked_exit_message(self.location.db.zone_id, self.key)
-        if message:
-            traversing_object.msg(ft.text(message))
-            return
-        from world.access import can_enter, entry_message
-
-        if not can_enter(traversing_object, target_location):
-            traversing_object.msg(entry_message(traversing_object, target_location))
-            return
+        block = movement_block(traversing_object, target_location, self)
+        if block:
+            traversing_object.msg(block.reason)
+            return False
         return super().at_traverse(traversing_object, target_location, **kwargs)
 
-    def can_observe_through(self, context):
+    def observation_block(self, context):
         """진행 조건과 시야는 별개다. 투명한 경계는 attribute/override로 관찰을 허용한다."""
-        from world.doors import state_for_exit
-        if state_for_exit(self, context.observed_at) not in (None, "OPEN"):
-            return False
+        if (not visible_exit(context.viewer, self) or context.source_room != self.location
+                or context.target_room != self.destination or not self.destination.access(context.viewer, "view")
+                or blocked_exit_message(self.location.db.zone_id, self.key)):
+            return Block(Restriction.CLOSED, "그 너머는 살펴볼 수 없다.")
         blocks = (
             self.db.blocks_distant_view
             if self.attributes.has("blocks_distant_view")
             else self.blocks_distant_view
         )
-        zone = context.target_room.db.zone_id
-        if not blocks or not ROOMS.get(zone, {}).get("requires"):
-            return True
-        return entry_block(context.viewer.profile_snapshot(), zone) is None
+        block = entry_restriction(context.viewer, context.target_room.db.zone_id,
+                                  exit_obj=self, now=context.observed_at)
+        if block and block.kind is Restriction.QUEST and blocks is False:
+            return None
+        return block
+
+    def can_observe_through(self, context):
+        return self.observation_block(context) is None
 
     def return_appearance(self, looker, **kwargs):
-        from world.doors import exit_block
-        message = exit_block(self, looker, kwargs.get("observed_at"))
-        if message:
-            return ft.text(message)
+        if not visible_exit(looker, self):
+            return ft.text("그 너머는 살펴볼 수 없다.")
         message = blocked_exit_message(self.location.db.zone_id, self.key)
         if message:
             return ft.text(message)
@@ -95,9 +93,11 @@ class Exit(NumberedObjectMixin, ObjectParent, DefaultExit):
             direction=self.key,
             **({"observed_at": kwargs["observed_at"]} if "observed_at" in kwargs else {}),
         )
-        if not self.can_observe_through(context):
-            requirement = ROOMS.get(destination.db.zone_id, {}).get("requires") or {}
-            message = requirement.get("observe_message")
+        block = self.observation_block(context)
+        if block:
+            if block.kind is not Restriction.QUEST:
+                return ft.text(block.reason)
+            message = block.observe_message
             if not message:
                 return ft.text("그 방향은 아직 자세히 살펴볼 수 없다.")
             return ft.text(

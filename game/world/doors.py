@@ -503,23 +503,13 @@ def reconcile_doors(now=None):
 
 def traverse(exit_obj, caller, destination):
     """실제 Exit 이동·방문 기록·통과 완료 시각의 예약을 함께 커밋한다."""
-    from world.access import can_enter, entry_message
-    from world.navigation import blocked_exit_message
+    from world.access import movement_block
 
     with world_change():
-        rules.require_peace(caller.profile_snapshot())
         origin = caller.location
-        if origin != exit_obj.location or destination != exit_obj.destination:
-            raise rules.RuleError("출구를 이용할 수 없습니다.")
-        if (not exit_obj.access(caller, "traverse") or not any(command.access(caller, "cmd")
-                for command in exit_obj.create_exit_cmdset(exit_obj) if getattr(command, "is_exit", False))):
-            raise rules.RuleError("출구를 이용할 수 없습니다.")
-        message = blocked_exit_message(origin.db.zone_id, exit_obj.key)
-        if message or not can_enter(caller, destination):
-            raise rules.RuleError(message or str(entry_message(caller, destination)))
-        message = exit_block(exit_obj, caller)
-        if message:
-            raise rules.RuleError(message)
+        block = movement_block(caller, destination, exit_obj)
+        if block:
+            raise rules.RuleError(block.reason)
         identity = identity_for_exit(exit_obj)
         if not caller.move_to(destination, move_type="traverse", exit_obj=exit_obj):
             raise rules.RuleError("이동하지 못했습니다.")
