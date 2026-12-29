@@ -57,10 +57,21 @@ def declarations(selection):
         from .probe import PROBE
 
         available["probe"] = PROBE
+    if "trial" in selection:
+        from .trial import TRIAL
+
+        available["trial"] = TRIAL
     return tuple(available[key] for key in selection)
 
 
 DECLARATIONS = declarations(selected_regions())
+if "trial" in selected_regions():
+    from .trial import FACILITIES
+
+    if INTERACTABLES.keys() & FACILITIES.keys():
+        raise ValueError("격리 시설 ID 중복")
+    INTERACTABLES.update(FACILITIES)
+
 REGISTRY = register(DECLARATIONS, INTERACTABLES, ITEMS, SHOP_CATALOGS, DOORS).require_valid()
 REGIONS = REGISTRY.regions
 ROOMS = REGISTRY.rooms

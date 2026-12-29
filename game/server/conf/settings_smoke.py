@@ -6,10 +6,10 @@ import sys
 from server.conf.smoke_support import owned_run, require_smoke, smoke_timings
 
 _run, _content = owned_run()
-if _content == "probe":
-    from world.content_selection import select_probe
+if _content != "normal":
+    from world.content_selection import select_isolated
 
-    select_probe()
+    select_isolated(_content)
 
 from server.conf import secret_settings  # noqa: E402
 from server.conf.settings import *  # noqa: E402,F403

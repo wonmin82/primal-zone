@@ -30,6 +30,7 @@ def initialize(schema):
 
 
 def install(fault):
+    from django.conf import settings
     from django.db import connection
     from server.conf.at_initial_setup import prepare_world
     from world import bootstrap
@@ -45,7 +46,8 @@ def install(fault):
     def interrupt(create):
         def partial(*args, **kwargs):
             value = create(*args, **kwargs)
-            if value.key == bootstrap.ROOMS["dock"]["name"]:
+            zone = "trial_gallery" if settings.PRIMAL_SMOKE_CONTENT == "trial" else "dock"
+            if value.key == bootstrap.ROOMS[zone]["name"]:
                 fail()
             return value
         return partial
@@ -100,6 +102,8 @@ def characters(credentials, create):
              "deep_jungle": "started watch_marked road_marked gate_open boss_defeated claimed"}
     if settings.PRIMAL_SMOKE_CONTENT == "probe":
         flags["probe"] = "started claimed"
+    elif settings.PRIMAL_SMOKE_CONTENT == "trial":
+        flags["trial"] = "started inspected boss_defeated claimed"
     expected = {key: dict.fromkeys(keys.split(), False) for key, keys in flags.items()}
     records = []
     for index, (name, password) in enumerate(credentials[:2]):
@@ -128,6 +132,7 @@ def characters(credentials, create):
 def history(name):
     from copy import deepcopy
 
+    from django.conf import settings
     from django.db import transaction
     from evennia.utils.dbserialize import deserialize
     from typeclasses.explorers import Explorer
@@ -149,14 +154,21 @@ def history(name):
                 snapshot = read()
                 assert snapshot["quests"] == expected
                 hint = current_hint(snapshot)
+                if claimed and settings.PRIMAL_SMOKE_CONTENT == "normal":
+                    assert hint == "깊은 밀림 조사를 마쳤습니다."
                 if claimed and "probe" in snapshot["quests"]:
                     assert "검사 안내원" in hint
+                if claimed and "trial" in snapshot["quests"]:
+                    assert "시험 안내원" in hint
                 assert deserialize(character.db.profile) == saved
         transaction.set_rollback(True)
+    if settings.PRIMAL_SMOKE_CONTENT == "normal":
+        print("T06 일반 완료 문구 일치 (독립 회귀 후 롤백)")
     print("T32 미수락 처치·보고 가능·완료 보존")
 
 
 def move(actors):
+    from django.conf import settings
     from world.bootstrap import get_room
     from world.multiplayer import world_change
     from world.selection_numbers.api import descriptor, number_for
@@ -169,6 +181,19 @@ def move(actors):
         with world_change():
             actor.location = room
             actor.hp = 7
+
+    if settings.PRIMAL_SMOKE_CONTENT == "trial":
+        # Use an independent scope so the trial pair keeps its initial history.
+        first, last = actors["grass:scavenger"], actors["wreck:scavenger"]
+        group, origin = first.location, last.location
+        assert number_for(descriptor(first).reference) == 1 and counter(group) == 2
+        relocate(last, group)
+        assert counter(origin) == 1 and number_for(descriptor(last).reference) == 2
+        relocate(last, get_room("dock"))
+        assert number_for(descriptor(first).reference) == 1 and counter(group) == 3
+        assert counter(origin) == 1
+        print("T47 T50 초지 2번 이탈, 1번 유지, 다음 3, 빈 그룹 1", first.pk, last.pk, last.hp)
+        return
 
     probe = get_room("probe")
     pair = [actors[key] for key in ("probe:scavenger", "probe:second")]
@@ -183,23 +208,69 @@ def move(actors):
     print("T47 T50 {1,2} next 3 → 4, 빈 그룹 1", other.pk, other.location.pk, other.hp)
 
 
+def trial_links(actors, index):
+    from evennia import search_tag
+    from world.actions.resolver import provider_definition
+    from world.actors.spawn import managed_spawn
+    from world.bootstrap import get_room
+    from world.content import QUESTS, REGISTRY
+    from world.map_metadata import catalog
+    from world.quest_inspection import investigation_for
+    from world.selection_numbers.api import descriptor, number_for
+    from world.selection_numbers.models import NumberScope
+
+    rooms = ("trial_entry", "trial_gallery", "trial_chamber")
+    assert set(catalog().sheets["trial"].rooms) == set(rooms)
+    for zone, east, west in zip(rooms, ("북동", "동", "동"), ("남서", "서", "서")):
+        origin = "jungle_edge" if zone == rooms[0] else rooms[rooms.index(zone) - 1]
+        for source, direction, target in ((origin, east, zone), (zone, west, origin)):
+            exit_obj, = search_tag(f"{source}:{direction}", category="primal_zone_exit")
+            assert (exit_obj.location, exit_obj.destination) == (get_room(source), get_room(target))
+
+    guide = actors["trial_entry:guide"]
+    guard = actors["trial_chamber:guard"]
+    assert managed_spawn(guide, "trial_guide") == REGISTRY.spawns[guide.spawn_id]
+    assert managed_spawn(guard, "trial_guard") == REGISTRY.spawns[guard.spawn_id]
+    assert guide.capability_active("dialogue") and guard.supports_shared_combat
+    assert [step[1] for step in QUESTS["trial"]["steps"]] == [
+        guide.actor_id, "trial_marker", guard.actor_id, guide.actor_id]
+    marker, = search_tag("trial_marker", category="primal_interactable")
+    gallery = get_room("trial_gallery")
+    assert marker.location == gallery and investigation_for("trial_marker") == "trial"
+    provider = provider_definition(descriptor(marker).reference)
+    assert provider == "world.quest_inspect"
+    binding, = index.bindings_for_provider[provider]
+    assert binding.service_id == "room_npc.inspect" and index.actions[binding.action_id].verb_id == "game.inspect"
+    pair = [actors[key] for key in ("trial_gallery:scavenger", "trial_gallery:scavenger_02")]
+    assert all(a.actor_id == "scavenger" and a.location == gallery for a in pair)
+    numbers = {a.pk: number_for(descriptor(a).reference) for a in pair}
+    scope = NumberScope.objects.get(scope_id=f"room:{gallery.pk}", group_id="actor:scavenger")
+    assert set(numbers.values()) == {1, 2} and scope.next_number == 3
+    print("T28 T31 T40 T50", guide.pk, marker.pk, binding.id, guard.pk, numbers, "다음", scope.next_number)
+
+
 def audit(initial):
     from django.conf import settings
     from evennia.objects.models import ObjectDB
     from server.conf.at_initial_setup import prepare_world
     from world.actions.manifest import get_index
     from world.bootstrap import runtime_world_issues
-    from world.content import QUESTS, REGIONS, REGISTRY, ROOMS
+    from world.content import ENEMIES, QUESTS, REGIONS, REGISTRY, ROOMS
     from world.content_selection import selected_regions
     from world.map_metadata import catalog
     from world.selection_numbers import api
     from world.selection_numbers.models import NumberScope, SelectionNumber
     from world.world_format import require_ready
 
-    probe = settings.PRIMAL_SMOKE_CONTENT == "probe"
+    content = settings.PRIMAL_SMOKE_CONTENT
     assert tuple(REGIONS) == selected_regions()
+    assert ("world.content.trial" in sys.modules) == (content == "trial")
+    if content == "normal":
+        assert "trial" not in QUESTS and "trial" not in catalog().sheets
+        assert "북동" not in ROOMS["jungle_edge"]["exits"]
     sizes = (len(REGIONS), len(ROOMS), len(catalog().sheets), len(REGISTRY.spawns), len(QUESTS))
-    assert sizes == ((4, 68, 9, 41, 3) if probe else (3, 67, 8, 37, 2)), sizes
+    assert sizes == {"normal": (3, 67, 8, 37, 2), "probe": (4, 68, 9, 41, 3),
+                     "trial": (4, 70, 9, 41, 3)}[content], sizes
     marker = require_ready(runtime_world_issues)
     assert marker.db.version == 1
     if initial:
@@ -215,7 +286,21 @@ def audit(initial):
         "primal_zone_room", "primal_zone_exit", "primal_actor_spawn", "primal_interactable"))
     index = get_index()
     assert index.actions and index.bindings
+    exits = {f"{room}:{direction}": dest for room, data in ROOMS.items() for direction, dest in data["exits"].items()}
+    assert len(exits) == {"normal": 144, "probe": 146, "trial": 150}[content]
+    assert ObjectDB.objects.filter(db_tags__db_category="primal_zone_exit").count() == len(exits)
+    enemies = sum(a.supports_shared_combat for a in actors.values())
+    assert (len(ENEMIES), enemies) == ((8, 15) if content == "normal" else (9, 18))
+    facilities = {obj.tags.get(category="primal_interactable"): obj.location.db.zone_id
+                  for obj in ObjectDB.objects.filter(db_tags__db_category="primal_interactable")}
+    if content == "trial":
+        trial_links(actors, index)
+    print("T11 T30 T31", selected_regions(), "출구·적 종류·적 실물·시설", len(exits), len(ENEMIES), enemies,
+          len(facilities), "행동·바인딩", len(index.actions), len(index.bindings))
     return actors, {
+        "spawns": {key: (actor.actor_id, actor.home.db.zone_id) for key, actor in actors.items()},
+        "facilities": facilities,
+        "exits": exits,
         "world": marker.db.world_id,
         "objects": sorted(managed.values_list("pk", "db_tags__db_key", "db_typeclass_path",
                                               "db_location_id", "db_home_id", "db_destination_id")),
@@ -234,8 +319,8 @@ def crossed():
     from world.world_format import require_ready
 
     issues = runtime_world_issues()
-    missing = settings.PRIMAL_SMOKE_CONTENT == "probe"
-    reason = "Room 누락: probe" if missing else "Room 정체성 불일치"
+    reason = {"normal": "Room 정체성 불일치", "probe": "Room 누락: probe",
+              "trial": "Room 누락: trial_entry"}[settings.PRIMAL_SMOKE_CONTENT]
     assert any(reason in issue for issue in issues), issues
     for check in (lambda: require_ready(runtime_world_issues), prepare_world):
         try:
@@ -248,6 +333,7 @@ def crossed():
 
 
 def damaged():
+    from django.conf import settings
     from django.core.exceptions import ValidationError
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
@@ -260,7 +346,9 @@ def damaged():
     from world.selection_numbers.models import NumberScope
     from world.world_format import require_ready
 
-    scope = NumberScope.objects.get(scope_id=f"room:{get_room('probe').pk}", group_id="actor:scavenger")
+    trial = settings.PRIMAL_SMOKE_CONTENT == "trial"
+    zone = "trial_gallery" if trial else "probe"
+    scope = NumberScope.objects.get(scope_id=f"room:{get_room(zone).pk}", group_id="actor:scavenger")
     assert scope.next_number == 3
     scope.next_number = 99
     scope.save()
@@ -273,17 +361,19 @@ def damaged():
         raise AssertionError("99 허용")
     print("T50 최초 99 거부")
 
-    boss = search_tag("jungle_nest:jungle_apex", category="primal_actor_spawn")[0]
-    guide = search_tag("probe:guide", category="primal_actor_spawn")[0]
+    boss_id = "trial_chamber:guard" if trial else "jungle_nest:jungle_apex"
+    guide_id = "trial_entry:guide" if trial else "probe:guide"
+    boss = search_tag(boss_id, category="primal_actor_spawn")[0]
+    guide = search_tag(guide_id, category="primal_actor_spawn")[0]
     with world_change():
         boss.location = get_room("jungle_edge")
         guide.location = get_room("dock")
         guide.tags.add("extra", category="primal_interactable")
-        get_room("probe").tags.remove("probe", category="primal_zone_room")
+        get_room(zone).tags.remove(zone, category="primal_zone_room")
     with CaptureQueriesContext(connection) as captured:
         issues = runtime_world_issues()
-        for text in ("위치 이탈: jungle_nest:jungle_apex", "위치 이탈: probe:guide",
-                     "시설 초과: extra", "Room 누락: probe"):
+        for text in (f"위치 이탈: {boss_id}", f"위치 이탈: {guide_id}",
+                     "시설 초과: extra", f"Room 누락: {zone}"):
             assert any(text in issue for issue in issues), issues
         for check in (lambda: require_ready(runtime_world_issues), prepare_world):
             try:
@@ -297,10 +387,12 @@ def damaged():
 
 
 def main(mode):
+    if not __debug__:
+        raise RuntimeError("설치 검사에는 assert가 필요합니다.")
     initialize(mode == "schema")
     if mode == "schema":
         empty()
-    elif mode in ("create", "number", "delivery"):
+    elif mode in ("create", "number", "delivery", "install"):
         empty()
         install(mode)
     elif mode == "crossed":
@@ -309,6 +401,9 @@ def main(mode):
         damaged()
     elif mode == "history":
         history(json.load(sys.stdin)[0][0])
+    elif mode == "committed":
+        _, record = audit(True)
+        print(json.dumps(record))
     elif mode == "initial":
         from django.core.management import call_command
         from evennia.server.models import ServerConfig

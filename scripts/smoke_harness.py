@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 import secrets
 import shutil
 import signal
@@ -12,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from urllib.request import urlopen
@@ -23,6 +25,24 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_READY_TIMEOUT = 60
 SETUP_TIMEOUT = 120
 SHUTDOWN_TIMEOUT = 15
+
+
+@contextmanager
+def termination_guard():
+    """Route CLI termination through the active asyncio runner or KeyboardInterrupt."""
+    def terminate(*_):
+        signal.raise_signal(signal.SIGINT)
+
+    interrupt = signal.getsignal(signal.SIGINT)
+    if interrupt == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if interrupt == signal.SIG_IGN:
+            signal.signal(signal.SIGINT, interrupt)
 
 
 def fingerprint(path):
@@ -52,7 +72,7 @@ def verify_owner(run, env):
     owner = env.get("PRIMAL_SMOKE_OWNER")
     if (run.parent != (ROOT / "work/smoke").resolve() or run != run.resolve()
             or env.get("PRIMAL_SMOKE_RUN_DIR") != str(run) or not owner
-            or content not in ("normal", "probe")
+            or content not in ("normal", "probe", "trial")
             or env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
             or "TEST_DB_PATH" in env or any(key.startswith("PRIMAL_DB_") for key in env)
             or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in (marker, database))):
@@ -96,7 +116,7 @@ class Harness:
         parent = ROOT / "work" / "smoke"
         parent.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix=self.mode + "-", dir=parent)).resolve()
-        if content not in ("normal", "probe"):
+        if content not in ("normal", "probe", "trial"):
             raise ValueError("지원하지 않는 격리 구성입니다.")
         game = self.run_dir / "game"
         for folder in ("commands", "typeclasses", "world", "web", "server/conf"):
@@ -108,6 +128,17 @@ class Harness:
             shutil.copyfile(ROOT / "game/tests/installation_probe.py", probe)
         else:
             probe.unlink()
+        if content == "trial":
+            # Load the standalone AST checker without importing a registry in the parent.
+            checker = runpy.run_path(str(ROOT / "game/world/content/validation/literals.py"))
+            source = ROOT / "game/tests/trial/region.py"
+            data = source.read_bytes()
+            issues = checker["literal_errors"](data.decode("utf-8"), str(source))
+            if issues:
+                raise ValueError("\n".join(issues))
+            target = game / "world/content/trial"
+            target.mkdir()
+            (target / "__init__.py").write_bytes(data)
         (game / "server" / "logs").mkdir()
         (game / "server" / "conf" / "secret_settings.py").write_text(
             f"SECRET_KEY = {secrets.token_urlsafe(48)!r}\n", encoding="utf-8")
