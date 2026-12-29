@@ -427,9 +427,9 @@ Enemy content definition의 `presence`와 `distant_presence`는 종류별 현재
 
 원거리 객체 조립은 profile·상자 contents·loot entries를 읽지 않고 local selector/labels·행동/권한/HP 정보를 생성하지 않는다. Enemy는 살아 있고 HP가 양수일 때만, Corpse는 observed_at이 decay_at 이전일 때만 표시한다. 만료 시체를 필터링해도 삭제나 DroppedLoot 전환은 수행하지 않는다. 재생성 시각이 지난 Enemy도 저장된 alive 상태가 아니면 숨기며 실제 상태 갱신은 기존 lifecycle 소유자가 담당한다. Room view access가 없으면 장소명과 내부 객체를 보여주지 않는다.
 
-`world.navigation.entry_block(profile, destination_zone)`는 Room requires와 임무 진행을 비교하는 pure helper다. 이동 hook은 이 결과의 기존 message로 이동을 거절한다. Exit의 `can_observe_through(context)`도 같은 결과를 사용하지만 이동 hook을 호출하지 않는다. 관찰에는 저장을 하지 않는 `Explorer.profile_snapshot()` 사본을 사용하여 구버전 데이터도 메모리에서만 변환한다. 현재 주요 진행문은 이동/관찰 모두 차단하고 목적지 이름·설명·객체를 읽거나 표시하지 않는다. 이동 가능성과 관찰 가능성은 별개 정책이며 투명 방벽 같은 미래 경계는 Exit의 `blocks_distant_view=False` attribute 또는 can_observe_through override로 관찰만 허용할 수 있다. 이 override는 이동 조건이나 view lock을 해제하지 않는다.
+`world.navigation.entry_block(profile, destination_zone)`는 목적지 지역과 방의 `requires`를 차례로 검사해 처음 충족하지 못한 조건을 반환한다. 출구 목록 한 번을 계산할 때는 같은 시각의 프로필 사본을 관찰 문맥에 전달한다. 명령 사이에 사본을 보관하지 않고 실제 이동 직전에 권한·문·실물 출입증과 개인 진행을 다시 확인한다.
 
-Room `requires.message`는 이동 실패 안내, optional `requires.observe_message`는 정찰 차단 안내다. 조건 판정은 `entry_block()`에 그대로 남기고 Exit가 관찰이 차단된 경우에만 해당 콘텐츠 문구를 선택한다. observe_message는 방향과 독립적인 문장 뒷부분이며 Exit가 기존 direction_phrase와 direction semantic token을 앞에 붙인다. 누락 시 `그 방향은 아직 자세히 살펴볼 수 없다.`라는 물리적 구조를 가정하지 않는 fallback을 사용한다. 무결성 검사는 이 필드를 강제하지 않으며, 지정했다면 비어 있지 않은 문자열인지 검사한다. 실제 진입문/출입문만 문 표현을 사용하고 임무 보고 조건은 중립적인 안내를 사용한다. `blocks_distant_view=False`와 can_observe_through override는 이 문구 선택보다 먼저 적용하며 Room view lock을 우회하지 않는다.
+지역과 방의 `requires.message`는 이동 거절 안내다. 정찰은 `Exit.can_observe_through(context)`에서 `observation_block`을 확인한다. 진행 조건으로 관찰이 막히면 방향 표현 뒤에 `requires.observe_message`를 붙인다. 이 문구는 생략할 수 있지만 지정하면 빈 문자열을 허용하지 않는다. 생략하면 `그 방향은 아직 자세히 살펴볼 수 없다.`로 안내한다. 명시적으로 투명한 경계(`blocks_distant_view=False`)는 진행 제한이 있어도 관찰할 수 있다. 관찰 정책을 재정의할 때도 닫힌 문과 목적지 열람 권한을 유지한다.
 
 ### Compact 정보 조회
 
@@ -465,7 +465,7 @@ native equipment row가 없으면 빈 슬롯이며 active_weapon은 None일 수 
 
 `world/content/starter.py`와 `deep_jungle.py`는 지역 Room/Enemy stable ID를 보존한다. items.py/final_items.py는 최종 아이템·가격, shops.py는 5개 상점 schema, loot_v1.py는 독립 resource/consumable roll과 최대 하나의 special roll 및 별도 trophy를 정의한다. content/__init__.py는 ROOMS/ENEMIES/ITEMS export를 유지한다. Region membership은 Room key에서 파생하며 content integrity가 참조·alias·출구·spawn·확률·획득 경로를 검사한다.
 
-첫 지역 `dock`~`ridge`의 Room ID와 `zone:enemy` spawn ID를 보존한다. 최종 아이템 stable ID와 legacy source mapping은 [item-migration](item-migration.md)에 정의한다. `ridge` 북쪽에 밀림 입구를 연결했다. Spawn을 다른 Room으로 옮길 때는 새 Room의 `spawn_ids[enemy_id]`에 이전 stable tag를 명시하면 동일한 Enemy 객체와 HP를 유지한다. Room의 `requires`는 도착 시 필요한 임무 ID·진행 필드·거절 문구를 선언한다. `Explorer.at_pre_move()`는 이 데이터만 해석하며 지역 이름을 하드코딩하지 않는다. 통신탑은 발전기 복구, 밀림 입구는 첫 임무 보고, 연구구역 외곽은 밀림의 두 표식·신호전지를 확인한 신호 장치 가동을 요구한다. `exits`는 기존 `방향 → Room ID` 형태를 유지해 방향도·웹 버튼·서버 이동이 같은 정의를 읽는다.
+첫 지역 `dock`~`ridge`의 Room ID와 `zone:enemy` spawn ID를 보존한다. 최종 아이템 stable ID와 legacy source mapping은 [item-migration](item-migration.md)에 정의한다. `ridge` 북쪽에 밀림 입구를 연결했다. Spawn을 다른 Room으로 옮길 때는 새 Room의 `spawn_ids[enemy_id]`에 이전 stable tag를 명시하면 동일한 Enemy 객체와 HP를 유지한다. 지역과 방의 `requires`는 임무 ID·진행 필드·거절 문구를 선언한다. `also`에는 같은 임무에서 추가로 필요한 진행 필드를 나열한다. 통신탑은 발전기 복구, 밀림 전체는 첫 임무 보고, 연구구역 외곽은 추가로 밀림의 두 표식·신호전지를 확인한 신호 장치 가동을 요구한다. `exits`는 기존 `방향 → Room ID` 형태를 유지해 방향도·웹 버튼·서버 이동이 같은 정의를 읽는다.
 
 `world/quests.py`의 임무별 단계는 `flag/대상/의미 역할/설명`과 안내문으로 구성된다. 선행 임무 조건 `requires`와 시작 전 표시 여부 `visible_from_start`도 임무 정의가 소유하며, 안내 선택과 임무 화면은 이 정의를 순서대로 읽는다. profile은 `quests[quest_id][flag]`와 개인 일회 발견용 `discoveries[id]`를 저장한다. 조회 화면은 완료 임무를 한 줄로 압축하고 진행 임무의 완료·현재·대기 단계를 보여준다. 웹 `pz_state`는 현재 안내 외에 Region ID/이름을 전달한다. 완료와 보고 가능 상태를 진행 중인 목표보다 우선한다. 밀림에서 전지를 잃으면 개문 전 수위 표식 재조사를 안내한다. 과거 처치 기록으로 보고를 마친 뒤에도 표식 확인·전지 재확보·개문이 가능하다.
 

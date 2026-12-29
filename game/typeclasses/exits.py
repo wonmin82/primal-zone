@@ -71,7 +71,7 @@ class Exit(NumberedObjectMixin, ObjectParent, DefaultExit):
             else self.blocks_distant_view
         )
         block = entry_restriction(context.viewer, context.target_room.db.zone_id,
-                                  exit_obj=self, now=context.observed_at)
+                                  exit_obj=self, now=context.observed_at, profile=context.listing_profile)
         if block and block.kind is Restriction.QUEST and blocks is False:
             return None
         return block
@@ -97,10 +97,10 @@ class Exit(NumberedObjectMixin, ObjectParent, DefaultExit):
             direction=self.key,
             **({"observed_at": kwargs["observed_at"]} if "observed_at" in kwargs else {}),
         )
-        block = self.observation_block(context)
-        if block:
-            if block.kind is not Restriction.QUEST:
-                return ft.text(block.reason)
+        if not self.can_observe_through(context):
+            block = self.observation_block(context)
+            if not block or block.kind is not Restriction.QUEST:
+                return ft.text(block.reason if block else "그 너머는 살펴볼 수 없다.")
             message = block.observe_message
             if not message:
                 return ft.text("그 방향은 아직 자세히 살펴볼 수 없다.")

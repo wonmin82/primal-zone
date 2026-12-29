@@ -18,6 +18,8 @@ class DistantViewContext:
     direction: str | None = None
     distance: int = 1
     observed_at: float = field(default_factory=lambda: time())
+    # Supplied only for the lifetime of a single exit listing.
+    listing_profile: dict | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

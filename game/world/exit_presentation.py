@@ -18,8 +18,8 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
     if room is None:
         return []
     now = time() if observed_at is None else observed_at
-    profile = viewer.profile_snapshot()
-    context = context_for(viewer, room, now)
+    profile = viewer.profile_snapshot(with_equipment_display=True, observed_at=now)
+    context = context_for(viewer, room, now, profile=profile)
     definition = ROOMS.get(room.db.zone_id, {})
     actual = {obj.key: obj for obj in room.exits if can_perceive(obj, context)}
     blocked = definition.get("blocked_exits", {})
@@ -44,7 +44,8 @@ def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, m
             visited = destination.db.zone_id in profile.get("visited", ())
             disclosed = visited
             if not visited and reveal_observed and (not block or block.kind is Restriction.COMBAT):
-                observation = DistantViewContext(viewer, room, destination, obj, name, observed_at=now)
+                observation = DistantViewContext(viewer, room, destination, obj, name, observed_at=now,
+                                                 listing_profile=profile)
                 disclosed = getattr(obj, "can_observe_through", lambda context: False)(observation)
         entries.append(dict(name=name, exists=True, can_move=block is None, status=block.kind.value if block else "이동 가능",
                             reason=block.reason if block else "", destination_name=(target_data.get("name", destination.key)
