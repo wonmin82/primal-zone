@@ -52,13 +52,93 @@ class OwnedDatabaseTests(unittest.TestCase):
             paths = ["command", "web", "lost", "command"] + (["command"] if retry else [])
             driver = Mock(exercise=AsyncMock(side_effect=[None, None, None, RuntimeError(), None]))
             with (self.subTest(retry=retry), patch("builtins.input", side_effect=[*paths, "done"]),
+                  patch("trial_solo.qualification_revision", return_value="same"),
                   patch("importlib.reload", return_value=driver), patch("traceback.print_exc")):
                 if retry:
-                    asyncio.run(trial_solo.interactive_checks(object()))
+                    asyncio.run(trial_solo.interactive_checks(object(), "same"))
                 else:
                     with self.assertRaises(AssertionError):
-                        asyncio.run(trial_solo.interactive_checks(object()))
+                        asyncio.run(trial_solo.interactive_checks(object(), "same"))
                 self.assertEqual([call.args[1] for call in driver.exercise.await_args_list], paths)
+
+    def test_interactive_rejects_different_revisions(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import trial_solo
+
+        for change in ("game", "browser"):
+            versions = dict.fromkeys(trial_solo.PATHS, 1)
+            game = Mock(return_value="initial")
+
+            def inputs():
+                yield from ("command", "web")
+                if change == "game":
+                    game.return_value = "changed"
+                else:
+                    versions.update(web=2, lost=2)
+                yield from ("lost", "done")
+
+            with (self.subTest(change=change), patch("builtins.input", side_effect=inputs()),
+                  patch("trial_solo.qualification_revision", game),
+                  patch("trial_solo.driver_revision", side_effect=versions.get),
+                  patch("importlib.reload", return_value=Mock(exercise=AsyncMock())),
+                  patch("traceback.print_exc"), patch("builtins.print"), self.assertRaises(AssertionError)):
+                asyncio.run(trial_solo.interactive_checks(object(), "initial"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX termination")
+    def test_termination_waits_for_worker_before_cleanup(self):
+        program = """
+import asyncio, os, signal, time
+from pathlib import Path
+from smoke_harness import termination_guard
+from trial_solo import settle
+def worker():
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(.2)
+    Path("worker_done").touch()
+
+async def run():
+    try:
+        await settle(asyncio.to_thread(worker))
+    finally:
+        assert Path("worker_done").exists()
+        Path("clean").touch()
+
+with termination_guard():
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        raise SystemExit(12)
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run([sys.executable, "-B", "-c", program], cwd=temp,
+                                    env={**os.environ, "PYTHONPATH": str(ROOT / "scripts")}, timeout=30)
+            self.assertEqual(result.returncode, 12)
+            self.assertTrue((Path(temp) / "clean").is_file())
+
+    def test_install_copy_preserves_failed_audit(self):
+        import installation_check
+
+        parent = ROOT / "work/smoke"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as temp:
+            original = Harness("quick")
+            original.run_dir = Path(temp).resolve()
+            original.env = smoke_environment(original.run_dir, "quick", {})
+            bind_database(original.run_dir, original.env)
+            (original.run_dir / "game").mkdir()
+            before = original.owned_database_fingerprint()
+            with (patch.object(installation_check, "run") as run, patch("builtins.print")):
+                installation_check.check_copy(original, original, "damage")
+                self.assertFalse(run.call_args.args[0].run_dir.exists())
+                run.side_effect = [None, None, RuntimeError("audit")]
+                with self.assertRaisesRegex(RuntimeError, "audit"):
+                    installation_check.check_copy(original, original, "create")
+                failed = run.call_args.args[0]
+                self.addCleanup(failed.discard)
+                self.assertEqual(failed.owned_database_fingerprint()["sha256"], before["sha256"])
+                self.assertEqual(original.owned_database_fingerprint(), before)
 
     def test_trial_guards_before_setup_or_backup(self):
         from trial_solo import SNAPSHOT, branch, finish, snapshot, trial_owner

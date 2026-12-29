@@ -1,6 +1,5 @@
 """Run Chromium against one stopped, independent copy of the solo checkpoint."""
 
-import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -29,7 +28,7 @@ async def run_web(harness, *, lost=False):
     try:
         harness.start()
         await harness.supervise(browser(harness, results))
-        await asyncio.to_thread(harness.graceful_stop)
+        harness.graceful_stop()
         if (not harness.browser_processes_stopped or (harness.run_dir / "browser-credentials.json").exists()
                 or verify_owner(harness.run_dir, harness.env) != owner):
             raise RuntimeError("시험 브라우저 정리 또는 소유권 확인 실패")

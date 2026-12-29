@@ -11,7 +11,7 @@ from pathlib import Path
 from time import monotonic
 
 from smoke import STATE_TIMEOUT, Client, route
-from smoke_harness import Harness, bind_database
+from smoke_harness import Harness, bind_database, termination_guard
 
 FIXTURE = Path(__file__).with_name("installation_fixture.py").resolve()
 
@@ -109,12 +109,15 @@ def reject_foreign(project, source):
 
 
 def check_copy(project, source, mode):
+    project.owned_database_fingerprint()
     source.owned_database_fingerprint()
-    with tempfile.TemporaryDirectory(dir=project.run_dir.parent) as temp:
-        copy = Harness("quick")
-        copy.run_dir = Path(temp)
+    copy = Harness("quick")
+    copy.run_dir = Path(tempfile.mkdtemp(prefix="installation-", dir=project.run_dir.parent))
+    print("설치 검사 사본", mode, copy.run_dir, flush=True)
+    try:
         shutil.copytree(project.run_dir / "game", copy.run_dir / "game")
-        copy.env = dict(project.env, PRIMAL_SMOKE_RUN_DIR=temp, PYTHONPATH=str(copy.run_dir / "game"))
+        copy.env = dict(project.env, PRIMAL_SMOKE_RUN_DIR=str(copy.run_dir),
+                        PYTHONPATH=str(copy.run_dir / "game"))
         bind_database(copy.run_dir, copy.env, project.env["PRIMAL_SMOKE_CONTENT"])
         database = "evennia-smoke.sqlite3"
         shutil.copyfile(source.run_dir / database, copy.run_dir / database)
@@ -128,6 +131,11 @@ def check_copy(project, source, mode):
             print("T05", mode, "커밋 후 독립 조회", result["world"])
         if mode == "crossed":
             assert before == copy.owned_database_fingerprint()
+    finally:
+        copy.stop()
+    # Preserve diagnostic copies on any failure, including an ownership mismatch.
+    copy.owned_database_fingerprint()
+    copy.discard()
 
 
 def scenario(harness, content):
@@ -198,4 +206,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with termination_guard():
+        main()

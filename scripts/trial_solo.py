@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import runpy
 import sqlite3
@@ -65,6 +66,16 @@ def managed(record, tag):
 def verify_target(player, name, identity):
     row, = [item for item in player.state["interactables"] if item["name"] == name]
     assert row["look_action"]["roles"]["subject"][0]["identity"] == str(identity)
+
+
+async def settle(operation):
+    # Do not stop or discard a harness while its worker is still using it.
+    task = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 async def logout(player):
@@ -202,7 +213,7 @@ class Expedition(FreshCloseout):
         assert count_item(p.state, "special_supply_pass") == 1
 
     async def read(self):
-        return await asyncio.to_thread(snapshot, self.scenario.harness)
+        return await settle(asyncio.to_thread(snapshot, self.scenario.harness))
 
     async def qualify(self):
         for p in self.scenario.players:
@@ -317,7 +328,7 @@ class Expedition(FreshCloseout):
         assert counts == (1, 1)
         self.scenario.report("T51", dict(public_completion=counts[0], private_reward=counts[1]))
         await logout(p)
-        await self.scenario.harness.restart()
+        await settle(self.scenario.harness.restart())
         restarted = await self.read()
         assert restarted == after
         state = await p.open()
@@ -344,7 +355,7 @@ async def play(harness, stage):
             await harness.supervise(stage(Expedition(scenario)))
         finally:
             await asyncio.gather(*(p.close() for p in scenario.players))
-    await asyncio.to_thread(harness.graceful_stop)
+    await settle(asyncio.to_thread(harness.graceful_stop))
 
 
 def stopped_source(source):
@@ -403,7 +414,7 @@ async def exercise(source, path):
     fork = Harness("full")
     owner, success = None, False
     try:
-        await asyncio.to_thread(branch, source, fork)
+        await settle(asyncio.to_thread(branch, source, fork))
         owner = trial_owner(fork)
         print(path, fork.run_dir, flush=True)
         if path == "command":
@@ -428,29 +439,62 @@ async def exercise(source, path):
         finish(fork, owner, success)
 
 
-async def interactive_checks(source):
+def revision(paths):
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(str(path).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def qualification_revision():
+    root = SNAPSHOT.parents[1]
+    paths = [root / "game/tests/trial/region.py"]
+    for folder in ("commands", "typeclasses", "world", "web", "server/conf"):
+        paths.extend(p for p in (root / "game" / folder).rglob("*") if p.is_file()
+                     and p.name != "secret_settings.py" and p.suffix != ".pyc" and "__pycache__" not in p.parts)
+    paths.extend(p for p in SNAPSHOT.parent.glob("*.py") if p.name not in ("trial_web.py", "trial_solo.py"))
+    return revision(paths)
+
+
+def driver_revision(path):
+    scripts = SNAPSHOT.parent
+    paths = [scripts / "trial_solo.py"]
+    if path != "command":
+        paths.extend((scripts / "trial_web.py", scripts.parent / "playwright.config.cjs"))
+        paths.extend((scripts / "browser").glob("*.cjs"))
+    return revision(paths)
+
+
+async def interactive_checks(source, frozen):
     # Reload the driver for an explicit retry after repairing a failed assertion.
     import importlib
 
     import trial_solo
 
-    passed = set()
+    passed = {}
     while (path := input("command / web / lost / done > ").strip()) != "done":
         if path in PATHS:
-            passed.discard(path)
+            passed.pop(path, None)
             try:
+                if qualification_revision() != frozen:
+                    raise RuntimeError("선행 검증 입력이 달라졌습니다.")
+                version = driver_revision(path)
                 await importlib.reload(trial_solo).exercise(source, path)
-                passed.add(path)
+                assert driver_revision(path) == version and qualification_revision() == frozen
+                passed[path] = version
+                print("검증 버전", path, frozen, version, flush=True)
             except Exception:
                 traceback.print_exc()
-    assert passed == set(PATHS), passed
+    assert qualification_revision() == frozen
+    assert passed == {path: driver_revision(path) for path in PATHS}, passed
 
 
 async def main(interactive):
+    frozen = qualification_revision() if interactive else None
     source = Harness("full")
     owner, success = None, False
     try:
-        await asyncio.to_thread(source.prepare, SNAPSHOT, content="trial")
+        await settle(asyncio.to_thread(source.prepare, SNAPSHOT, content="trial"))
         owner = trial_owner(source)
         print("solo", source.run_dir, flush=True)
         with (source.run_dir / "game/server/conf/settings_smoke.py").open("a", encoding="utf-8") as stream:
@@ -461,7 +505,7 @@ async def main(interactive):
                 await exercise(source, path)
             success = True
             return
-        await interactive_checks(source)
+        await interactive_checks(source, frozen)
         success = True
     finally:
         finish(source, owner, success)
@@ -470,4 +514,7 @@ async def main(interactive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--interactive", action="store_true")
-    asyncio.run(main(parser.parse_args().interactive))
+    from smoke_harness import termination_guard
+
+    with termination_guard():
+        asyncio.run(main(parser.parse_args().interactive))

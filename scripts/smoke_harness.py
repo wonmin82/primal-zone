@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from urllib.request import urlopen
@@ -24,6 +25,19 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_READY_TIMEOUT = 60
 SETUP_TIMEOUT = 120
 SHUTDOWN_TIMEOUT = 15
+
+
+@contextmanager
+def termination_guard():
+    """Route CLI termination through the active asyncio runner or KeyboardInterrupt."""
+    def terminate(*_):
+        signal.raise_signal(signal.SIGINT)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def fingerprint(path):
