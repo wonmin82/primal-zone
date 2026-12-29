@@ -351,8 +351,12 @@ class WatchTests(unittest.TestCase):
                     worker.boundary_from_environment({**environment, "PRIMAL_CODEX_WATCH_BOUNDARY": str(self.root / "secret.json")})
                 read.assert_not_called()
         harness = smoke_harness.Harness("quick")
-        harness.run_dir = self.root
-        harness.env = {}
+        parent = ROOT / "work/smoke"
+        parent.mkdir(parents=True, exist_ok=True)
+        directory = self.enterContext(tempfile.TemporaryDirectory(dir=parent))
+        harness.run_dir = Path(directory).resolve()
+        harness.env = smoke_harness.smoke_environment(harness.run_dir, "quick", {})
+        smoke_harness.bind_database(harness.run_dir, harness.env)
         boundary = {"pgid": anchor, "sid": anchor}
         posix = Mock(wraps=os)
         posix.name = "posix"

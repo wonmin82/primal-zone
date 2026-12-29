@@ -17,13 +17,8 @@ async def restore_restart(harness):
     """소유 SQLite만 backup API로 보관하고, 정상 정지 후 새 파일로 복원한다."""
     run = harness.run_dir.resolve()
     database = run/'evennia-smoke.sqlite3'
-    from smoke_harness import ROOT, fingerprint
-    if (run.parent != (ROOT/'work/smoke').resolve() or not (run/'.primal-smoke').is_file()
-            or database.is_symlink() or database.resolve().parent != run
-            or harness.env.get('PRIMAL_SMOKE_RUN_DIR') != str(run)
-            or harness.env.get('DJANGO_SETTINGS_MODULE') != 'server.conf.settings_smoke'
-            or any(key.startswith('PRIMAL_DB_') for key in harness.env)):
-        raise RuntimeError('백업/복원 소유 경로 또는 격리 설정 불일치')
+    from smoke_harness import fingerprint, verify_owner
+    original = verify_owner(run, harness.env)
     backup, restored = run/'persistence-backup.sqlite3', run/'persistence-restored.sqlite3'
     stopped = run/'persistence-stopped.sqlite3'
     if any(path.exists() or path.is_symlink() or path.resolve().parent != run
@@ -37,6 +32,7 @@ async def restore_restart(harness):
             source.backup(target)
             if target.execute('PRAGMA integrity_check').fetchone() != ('ok',):
                 raise RuntimeError('격리 백업 무결성 실패')
+    digest = fingerprint(backup)['sha256']
     harness.restarting = True
     try:
         await asyncio.to_thread(harness.graceful_stop)
@@ -48,19 +44,30 @@ async def restore_restart(harness):
             raise RuntimeError('정상 정지 후 활성 SQLite journal이 남았습니다.')
         with backup.open('rb') as source, restored.open('xb') as target:
             shutil.copyfileobj(source, target)
-        if fingerprint(backup)['sha256'] != fingerprint(restored)['sha256']:
+        stamp = restored.stat()
+        if digest != fingerprint(restored)['sha256']:
             raise RuntimeError('격리 복원 파일 fingerprint 불일치')
         with closing(sqlite3.connect(restored.as_uri()+'?mode=ro', uri=True)) as target:
             if target.execute('PRAGMA integrity_check').fetchone() != ('ok',):
                 raise RuntimeError('격리 복원 무결성 실패')
         # 삭제 대신 원본 정지 DB를 같은 소유 Run에 보존한다.
+        if verify_owner(run, harness.env) != original:
+            raise RuntimeError("정지 후 격리 DB 소유권 불일치")
         with database.open('rb') as source, stopped.open('xb') as target:
             shutil.copyfileobj(source, target)
+        if (restored.is_symlink() or restored.stat().st_nlink != 1
+                or restored.stat().st_ino != stamp.st_ino or fingerprint(restored)['sha256'] != digest):
+            raise RuntimeError("복원 대상 변경")
+        pending = run / ".primal-smoke-restored"
+        with pending.open("x", encoding="utf-8") as stream:
+            json.dump([*original[:3], stamp.st_dev, stamp.st_ino], stream)
         restored.replace(database)
+        pending.replace(run / ".primal-smoke")
+        verify_owner(run, harness.env)
         harness.start()
         await harness.ready()
         return {'ready': True, 'boundary': 'restore-restart', 'backup_integrity': 'ok',
-                'restore_integrity': 'ok', 'restored_sha256': fingerprint(backup)['sha256']}
+                'restore_integrity': 'ok', 'restored_sha256': digest}
     finally:
         harness.restarting = False
 

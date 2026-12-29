@@ -30,8 +30,27 @@ put secret game- or server-specific settings in secret_settings.py.
 ######################################################################
 # This is the name of your game. Make it catchy!
 import os
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
-from evennia.settings_default import *  # noqa: F403
+_module = os.environ.get("DJANGO_SETTINGS_MODULE")
+_smoke = _module == "server.conf.settings_smoke"
+
+
+def _check_directory(game):
+    if not _smoke and ("PRIMAL_SMOKE_RUN_DIR" in os.environ or (Path(game).resolve().parent / ".primal-smoke").exists()):
+        raise RuntimeError("격리 실행은 전용 설정만 사용할 수 있습니다.")
+
+
+_check_directory(Path(__file__).parents[2])
+_check_directory(Path.cwd())
+if not _smoke and _module != "server.conf.settings_test":
+    from world.content_selection import require_normal
+
+    require_normal()
+
+from evennia.settings_default import *  # noqa: E402,F403
 
 SERVERNAME = "원시구역"
 GAME_SLOGAN = "사냥하고, 강해지고, 잊힌 섬을 탐험하세요."
@@ -101,3 +120,14 @@ try:
     from server.conf.secret_settings import *  # noqa: F403
 except ImportError:
     print("secret_settings.py file not found or failed to import.")
+
+
+_check_directory(GAME_DIR)  # noqa: F405
+
+# Check the effective SQLite target after local overrides, including URI filenames.
+for _db in DATABASES.values():  # noqa: F405
+    if _db.get("ENGINE") == "django.db.backends.sqlite3":
+        _name = os.fsdecode(_db.get("OPTIONS", {}).get("database", _db.get("NAME")))
+        _path = Path(url2pathname(urlsplit(_name).path) if _name.startswith("file:") else _name).resolve()
+        if (_path.parent / ".primal-smoke").exists() or (_path.is_file() and _path.stat().st_nlink != 1):
+            raise RuntimeError("일반 설정에서 smoke DB를 사용할 수 없습니다.")

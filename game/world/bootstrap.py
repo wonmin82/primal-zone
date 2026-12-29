@@ -46,25 +46,36 @@ def build_world():
 
 def runtime_world_issues(*, installing=False):
     """READY 월드의 방·Actor·Door 관계를 읽기만 한다."""
+    from django.conf import settings
     from evennia.objects.models import ObjectDB
     from typeclasses.interactables import INTERACTABLES
 
     from world.actors.spawn import audit_registered_spawns
     from world.content.doors import DOORS
-    from world.doors import installation_errors, logger
+    from world.doors import installation_errors, logger, proven_installed_endpoint
 
     issues = audit_registered_spawns()
+    default_home = int(settings.DEFAULT_HOME.lstrip("#"))
     rooms = ObjectDB.objects.filter(db_tags__db_category=CATEGORY).distinct()
     rooms_by_id = {}
     for room in rooms:
         tags = room.tags.get(category=CATEGORY, return_list=True)
         identity = room.db.zone_id
+        if installing and (room.db_location_id is not None or room.db_home_id != default_home):
+            issues.append(f"Room 초기 위치 불일치: {identity} {room.db_location_id}/{room.db_home_id}")
         if (identity not in ROOMS or tags != [identity] or identity in rooms_by_id
                 or not room.is_typeclass("typeclasses.zone_rooms.ZoneRoom", exact=True)):
             issues.append(f"Room 정체성 불일치: #{room.pk}")
         else:
             rooms_by_id[identity] = room.pk
     issues.extend(f"Room 누락: {identity}" for identity in sorted(ROOMS.keys() - rooms_by_id.keys()))
+    if installing:
+        for actor in ObjectDB.objects.filter(db_tags__db_category="primal_actor_spawn").distinct():
+            spawn = ACTOR_SPAWNS.get(actor.db.spawn_id)
+            if (not spawn or not actor.is_typeclass("typeclasses.actors.Actor", exact=True)
+                    or actor.db_location_id != rooms_by_id.get(spawn.room_id)
+                    or actor.db_home_id != actor.db_location_id):
+                issues.append(f"Actor 초기 배치 불일치: #{actor.pk}")
     door_endpoints = {f"{room}:{direction}" for definition in DOORS.values()
                       for room, direction, _ in definition["endpoints"]}
     exits = ObjectDB.objects.filter(db_tags__db_category=EXIT_CATEGORY).distinct()
@@ -72,18 +83,26 @@ def runtime_world_issues(*, installing=False):
     for obj in exits:
         for identity in obj.tags.get(category=EXIT_CATEGORY, return_list=True):
             exits_by_id.setdefault(identity, []).append(obj)
+    expected = {f"{room}:{direction}" for room, data in ROOMS.items() for direction in data["exits"]}
+    for key in sorted(exits_by_id.keys() - expected):
+        for obj in exits_by_id[key]:
+            if installing or not any(proven_installed_endpoint(obj, endpoint) for endpoint in door_endpoints):
+                issues.append(f"Exit 초과: {key} (#{obj.pk})")
     for room, definition in ROOMS.items():
         for direction, destination in definition["exits"].items():
             identity = f"{room}:{direction}"
-            if identity in door_endpoints:
-                continue
             matches = exits_by_id.get(identity, ())
+            if identity in door_endpoints and not installing:
+                if len(matches) > 1:
+                    issues.append(f"Exit 정체성 중복: {identity}")
+                continue
             if len(matches) != 1:
                 issues.append(f"Exit 정체성 누락 또는 중복: {identity}")
                 continue
             obj = matches[0]
             if (obj.tags.get(category=EXIT_CATEGORY, return_list=True) != [identity]
                     or not obj.is_typeclass("typeclasses.exits.Exit", exact=True) or obj.key != direction
+                    or (installing and obj.db_home_id != default_home)
                     or obj.db_location_id != rooms_by_id.get(room)
                     or obj.db_destination_id != rooms_by_id.get(destination)):
                 issues.append(f"Exit 관계 불일치: {identity}")
@@ -92,6 +111,8 @@ def runtime_world_issues(*, installing=False):
     for obj in facilities:
         for identity in obj.tags.get(category="primal_interactable", return_list=True):
             facilities_by_id.setdefault(identity, []).append(obj)
+    expected = INTERACTABLES.keys() - NPC_LINKS.keys()
+    issues.extend(f"시설 초과: {key}" for key in sorted(facilities_by_id.keys() - expected))
     for identity, definition in INTERACTABLES.items():
         if identity in NPC_LINKS:
             continue
@@ -102,6 +123,7 @@ def runtime_world_issues(*, installing=False):
         obj = matches[0]
         if (obj.tags.get(category="primal_interactable", return_list=True) != [identity]
                 or not obj.is_typeclass(f"typeclasses.interactables.{definition['typeclass']}", exact=True)
+                or (installing and obj.db_home_id != default_home)
                 or obj.db_location_id != rooms_by_id.get(definition["room"])):
             issues.append(f"시설 관계 불일치: {identity}")
     for identity in DOORS:

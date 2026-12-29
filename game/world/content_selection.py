@@ -19,3 +19,9 @@ def selected_regions():
     if _selected is None:
         _selected = _DEFAULT
     return _selected
+
+
+def require_normal():
+    """일반 기동은 최초 등록 전에 기본 목록을 확정한다."""
+    if selected_regions() != _DEFAULT:
+        raise RuntimeError("일반 설정에서 시험 등록 목록을 사용할 수 없습니다.")

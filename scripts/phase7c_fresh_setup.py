@@ -12,7 +12,10 @@ if __name__ == "__main__":
     run = Path(os.environ["PRIMAL_SMOKE_RUN_DIR"]).resolve()
     if Path.cwd() != run / "game" or not (run / ".primal-smoke").is_file():
         raise RuntimeError("격리 fresh 경로가 아닙니다.")
-    if (run / "evennia-smoke.sqlite3").exists():
+    from server.conf.smoke_support import owned_run
+
+    owned_run()
+    if (run / "evennia-smoke.sqlite3").stat().st_size:
         raise RuntimeError("fresh는 기존 DB를 사용할 수 없습니다.")
     (run / ".phase7c-fresh").touch()
     shutil.copyfile(ROOT / "scripts" / "phase7c_initial_setup.py",
