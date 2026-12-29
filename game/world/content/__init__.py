@@ -70,7 +70,10 @@ LOOT = REGISTRY.loot
 
 
 def spawn_id_for(zone, enemy_id):
-    return spawn_id(ROOMS[zone], zone, enemy_id)
+    room = ROOMS[zone]
+    if room["enemies"].count(enemy_id) != 1:
+        raise ValueError(f"{zone}/{enemy_id}: 기존 단일 배치만 조회할 수 있습니다. REGISTRY.by_room을 사용하세요.")
+    return spawn_id(room, zone, enemy_id)
 
 
 __all__ = [

@@ -3,7 +3,7 @@
 from evennia import create_object, search_tag
 from evennia.typeclasses.tags import Tag
 
-from world.actors.content import ACTOR_SPAWNS
+from world.actors.content import ACTOR_SPAWNS, NPC_LINKS
 from world.content import DIRECTION_ALIASES, DIRECTION_SHORTCUTS, ROOMS
 from world.multiplayer import world_change
 
@@ -16,7 +16,11 @@ def get_room(zone_id):
 
 
 def build_world():
-    from world.actors.spawn import audit_registered_spawns, legacy_spawn_issues
+    from world.actors.spawn import (
+        audit_registered_spawns,
+        check_existing_fixed_spawns,
+        legacy_spawn_issues,
+    )
     from world.actors.validation import ActorDefinitionError
     from world.doors import install_doors
     from world.item_runtime import initialize_fresh, maintenance
@@ -28,6 +32,7 @@ def build_world():
         issues = legacy_spawn_issues()
         if issues:
             raise ActorDefinitionError("\n".join(issues))
+        check_existing_fixed_spawns()
         quarantined = validate_managed_exits()
         if not maintenance.get():
             initialize_fresh()
@@ -88,7 +93,7 @@ def runtime_world_issues(*, installing=False):
         for identity in obj.tags.get(category="primal_interactable", return_list=True):
             facilities_by_id.setdefault(identity, []).append(obj)
     for identity, definition in INTERACTABLES.items():
-        if identity in ACTOR_SPAWNS:
+        if identity in NPC_LINKS:
             continue
         matches = facilities_by_id.get(identity, ())
         if len(matches) != 1:
@@ -227,7 +232,7 @@ def _build_world(quarantined_exits=()):
     from typeclasses.interactables import INTERACTABLES
 
     for identity, data in INTERACTABLES.items():
-        if identity in ACTOR_SPAWNS:
+        if identity in NPC_LINKS:
             continue
         obj = next(iter(search_tag(identity, category="primal_interactable")), None)
         if not obj:
@@ -261,7 +266,7 @@ def stale_definitions():
         CATEGORY: set(ROOMS),
         EXIT_CATEGORY: {f"{zone}:{direction}" for zone, data in ROOMS.items() for direction in data["exits"]},
         "primal_actor_spawn": set(ACTOR_SPAWNS),
-        "primal_interactable": set(INTERACTABLES) - ACTOR_SPAWNS.keys(),
+        "primal_interactable": set(INTERACTABLES) - NPC_LINKS.keys(),
     }
     result = []
     for category, identities in expected.items():

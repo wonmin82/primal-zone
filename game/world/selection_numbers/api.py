@@ -12,6 +12,7 @@ from evennia.objects.models import ObjectDB
 from world.actions.schema import ReferenceKind, TargetReference
 from world.multiplayer import before_commit, pending_commit, world_change
 
+from . import keys
 from .mode import enabled
 from .models import NumberScope, SelectionNumber
 
@@ -94,22 +95,25 @@ def descriptor(value, *, doors_by_endpoint=None):
                                scope, group, value.key, tuple(value.aliases.all()))
     if not isinstance(value, ObjectDB) or not value.pk or not value.db_location_id:
         return None
-    scope = f"room:{value.db_location_id}"
+    scope = keys.room_scope(value.db_location_id)
     aliases = tuple(value.aliases.all())
     unique_names = tuple(value.db.selection_unique_names or ())
     if value.is_typeclass("typeclasses.actors.Actor", exact=True):
         if not value.db.actor_id:
             return None
-        kind, group, name = ReferenceKind.ACTOR, f"actor:{value.db.actor_id}", value.key
+        kind = ReferenceKind.ACTOR
+        group, name = keys.actor(value.db.actor_id, value.key)
     elif isinstance(value, Enemy):
         if not value.db.enemy_id:
             return None
         kind, group, name = ReferenceKind.ENEMY, f"enemy:{value.db.enemy_id}", value.key
     elif isinstance(value, Corpse):
-        kind, group, name = ReferenceKind.CORPSE, "world:corpse", "시체"
+        kind = ReferenceKind.CORPSE
+        group, name = keys.CORPSE
         aliases = (value.key, *aliases)
     elif isinstance(value, DroppedLoot):
-        kind, group, name = ReferenceKind.OBJECT, "world:ground_source", value.key
+        kind = ReferenceKind.OBJECT
+        group, name = keys.ground_source(value.key)
     else:
         door = None
         if value.db_destination_id:
@@ -119,16 +123,15 @@ def descriptor(value, *, doors_by_endpoint=None):
             from world.content.doors import DOORS
 
             return SelectionRecord(TargetReference(ReferenceKind.DOOR, str(value.pk), scope),
-                                   scope, "world:door", "문",
+                                   scope, *keys.DOOR,
                                    tuple(dict.fromkeys((door.name, value.key, value.key + " 문", *door.aliases, *aliases,
                                                         *[alias + " 문" for alias in aliases]))),
                                    (door.name,) if value.db.legacy_singleton_suffix_1 or
                                    DOORS.get(door.door_id, {}).get("legacy_singleton_suffix_1", False) else ())
         if not isinstance(value, ActionObject) and not value.db.action_provider_id:
             return None
-        kind, name = ReferenceKind.OBJECT, value.key
-        definition = object_definition(value)
-        group = f"definition:{definition}" if definition else f"typeclass:{value.db_typeclass_path}"
+        kind = ReferenceKind.OBJECT
+        group, name = keys.facility(object_definition(value), value.key, typeclass=value.db_typeclass_path)
     group = value.db.selection_group_id or group
     return SelectionRecord(TargetReference(kind, str(value.pk), scope), scope, group, name,
                            aliases, unique_names)

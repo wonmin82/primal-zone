@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from world.rules import RuleError
+from world.selection_numbers.keys import normalized
 
 
 class Mode(StrEnum):
@@ -29,10 +30,6 @@ class LootRequest:
 
 class TargetAmbiguous(RuleError):
     """실제 후보의 이름·번호 충돌. 문법 오류와 구분한다."""
-
-
-def normalized(value):
-    return "".join(str(value).split()).translate(str.maketrans("", "", ".-_" )).casefold()
 
 
 MAX_SELECTION_LENGTH = 1024

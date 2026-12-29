@@ -307,6 +307,24 @@ class NPCDialogueTests(NativeItemTest):
             invoke(self.char1, self.session1, message="윤대장에게 " + body)
         self.assertFalse(self.char1.profile_snapshot()["quests"]["radio_tower"]["started"])
 
+    def test_greeting_is_independent_of_managed_identity(self):
+        from world.actors.spawn import audit_registered_spawns, managed_spawn
+        from world.selection_numbers.api import descriptor, number_for
+
+        copy = self.another_commander()
+        for npc in (self.npc, copy):
+            number = number_for(descriptor(npc).reference)
+            invoke(self.char1, self.session1, message=f"윤대장 {number}에게 안녕")
+            self.assertEqual(dialogue.current_context(self.char1)["npc_id"], npc.pk)
+        copy.db.spawn_id = self.npc.spawn_id
+        self.assertIsNone(managed_spawn(copy, "commander"))
+        self.assertIsNotNone(managed_spawn(self.npc, "commander"))
+        self.assertIsNone(managed_spawn(self.npc, "pathfinder"))
+        copy.tags.add(copy.db.spawn_id, category="primal_actor_spawn")
+        for npc in (self.npc, copy):
+            self.assertIsNone(managed_spawn(npc, "commander"))
+        self.assertTrue(audit_registered_spawns())
+
     def test_fallback_ambiguity_and_numbers(self):
         for raw in ("철수에게 이 소식을 알려야 해", "없는NPC에게 안녕", self.char2.key + "에게 임무"):
             self.char1.msg.reset_mock()
