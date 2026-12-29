@@ -16,6 +16,13 @@ def object_effect(context):
     return ActionResult(changed=context.config.get("changed", True))
 
 
+def inspect_quest(context):
+    from world.quest_inspection import inspect
+
+    messages = inspect(context.caller, context.roles["provider"][0])
+    return ActionResult(messages=messages, changed=True)
+
+
 def door(context):
     from world import doors
 

@@ -286,6 +286,63 @@ class RegionTests(WorldCommandTest):
         state = message.call_args.kwargs["pz_state"][0][0]
         self.assertEqual((state["region"], state["region_name"]), ("deep_jungle", "깊은 밀림"))
 
+    def assert_jungle_hint(self, player, expected):
+        player.location = self.rooms["jungle_edge"]
+        hint = player.quest_text(player.profile_snapshot())
+        self.assertIn(expected, hint)
+        with patch.object(player, "msg") as messages:
+            player.execute_cmd("선발대 길잡이에게 진행 말")
+        answers = [str(call.args[0]) for call in messages.call_args_list if call.args]
+        self.assertTrue(any(hint in line for line in answers), answers)
+
+    def inspect(self, player, zone, target):
+        player.location = self.rooms[zone]
+        player.execute_cmd(f"{target} 조사")
+
+    def test_marker_orders_battery_loss_and_personal_guidance(self):
+        for player, first, second in (
+            (self.char1, ("jungle_watch", "관측 표식"), ("jungle_road", "수위 표식")),
+            (self.char2, ("jungle_road", "수위 표식"), ("jungle_watch", "관측 표식")),
+        ):
+            player.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
+            player.location = self.rooms["jungle_edge"]
+            player.execute_cmd("선발대 길잡이에게 수락 말")
+            self.inspect(player, *first)
+            self.assert_jungle_hint(player, second[1])
+            self.assertNotIn(first[1], player.quest_text(player.profile_snapshot()))
+            self.inspect(player, *second)
+            self.assert_jungle_hint(player, "신호 장치")
+            self.assertEqual(player.change(lambda p: p["inventory"].pop("jungle_cell")), 1)
+            self.inspect(player, "jungle_grove", "신호 장치")
+            self.assertFalse(player.profile()["quests"]["deep_jungle"]["gate_open"])
+            self.assert_jungle_hint(player, "수위 표식")
+            for _ in range(2):
+                self.inspect(player, "jungle_road", "수위 표식")
+                self.assertEqual(player.profile()["inventory"]["jungle_cell"], 1)
+            self.assert_jungle_hint(player, "신호 장치")
+            self.inspect(player, "jungle_grove", "신호 장치")
+            self.assertTrue(player.profile()["quests"]["deep_jungle"]["gate_open"])
+            self.assertNotIn("jungle_cell", player.profile()["inventory"])
+            self.inspect(player, "jungle_road", "수위 표식")
+            self.assertNotIn("jungle_cell", player.profile()["inventory"])
+            self.assert_jungle_hint(player, "포식자")
+
+    def test_displaced_apex_does_not_advance_accepted_quest(self):
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
+        self.char1.change(lambda p: p["quests"]["deep_jungle"].update(started=True))
+        boss = room_enemies(self.rooms["jungle_nest"])[0]
+        boss.location = self.char1.location = self.rooms["jungle_edge"]
+        boss.engage(self.char1, now=100)
+        boss.db.contribution = {
+            self.char1.id: {"damage": 30, "last_action_at": 105, "group": f"player:{self.char1.id}"},
+        }
+        boss.hp = 0
+        boss.finish_death(self.char1, now=105, rng=Random(1))
+        profile = self.char1.profile_snapshot()
+        self.assertEqual((profile["xp"], profile["kills"]), (155, 1))
+        self.assertFalse(profile["quests"]["deep_jungle"]["boss_defeated"])
+        self.assertEqual(len(room_loot(self.rooms["jungle_edge"])), 1)
+
     def test_optional_branch_and_public_boss_rewards(self):
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
         self.char1.change(lambda p: p["quests"]["deep_jungle"].update(started=True))
@@ -321,12 +378,11 @@ class RegionTests(WorldCommandTest):
         self.assertEqual(
             sum(p.profile()["credits"] - 20 for p in (self.char1, self.char2, third)), 0
         )
-        self.assertTrue(
-            all(
-                p.profile()["quests"]["deep_jungle"]["boss_defeated"]
-                for p in (self.char1, self.char2, third)
-            )
+        self.assertEqual(
+            [p.profile()["quests"]["deep_jungle"]["boss_defeated"] for p in (self.char1, self.char2, third)],
+            [True, False, False],
         )
+        self.assertFalse(self.char1.profile()["quests"]["deep_jungle"]["gate_open"])
         self.assertEqual(len(room_loot(self.rooms["jungle_nest"])), 1)
         entries = room_loot(self.rooms["jungle_nest"])[0].db.entries
         self.assertEqual(len(entries), 3)
@@ -343,13 +399,29 @@ class RegionTests(WorldCommandTest):
 
         take_loot(self.char1, now=106)
         take_loot(self.char2, now=106)
-        self.assertEqual(sum(p.profile()["credits"] - 20 for p in (self.char1, self.char2, third)), 58)
-        self.char1.location = self.rooms["jungle_edge"]
+        players = (self.char1, self.char2, third)
+        self.assertEqual(sum(p.profile()["credits"] - 20 for p in players), 58)
+        self.assertEqual(sum(p.profile()["inventory"].get("apex_scale", 0) for p in players), 1)
+        self.assertEqual([p.profile()["kills"] for p in players], [1, 1, 1])
+        self.assert_jungle_hint(self.char1, "보고")
         self.char1.execute_cmd("선발대 길잡이에게 보고 말")
         self.assertTrue(self.char1.profile()["quests"]["deep_jungle"]["claimed"])
         before = deepcopy(self.char1.profile())
         self.char1.execute_cmd("선발대 길잡이에게 보고 말")
         self.assertEqual(self.char1.profile(), before)
+        self.assert_jungle_hint(self.char1, "마쳤습니다")
+        self.inspect(self.char1, "jungle_watch", "관측 표식")
+        self.inspect(self.char1, "jungle_road", "수위 표식")
+        self.assertEqual(self.char1.change(lambda p: p["inventory"].pop("jungle_cell")), 1)
+        self.inspect(self.char1, "jungle_road", "수위 표식")
+        self.assertEqual(self.char1.profile()["inventory"]["jungle_cell"], 1)
+        self.inspect(self.char1, "jungle_grove", "신호 장치")
+        self.assertTrue(self.char1.profile()["quests"]["deep_jungle"]["gate_open"])
+        self.assertNotIn("jungle_cell", self.char1.profile()["inventory"])
+        self.assert_jungle_hint(self.char1, "마쳤습니다")
+        self.char1.execute_cmd("선발대 길잡이에게 보고 말")
+        after = self.char1.profile()
+        self.assertEqual((after["xp"], after["credits"]), (before["xp"], before["credits"]))
 
     def test_jungle_normal_enemy_uses_shared_corpse_and_existing_loot(self):
         from typeclasses.loot import take_loot

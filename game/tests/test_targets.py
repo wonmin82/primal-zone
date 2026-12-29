@@ -221,9 +221,10 @@ class TargetIntegrationTests(WorldCommandTest):
         # 전환된 독립 Provider는 D05에 따라 유일 후보만 허용한다. 선언 순서로 선택하지 않는다.
         with self.assertRaises(rules.RuleError):
             resolve(objects[::-1], selector, self.char1)
-        self.char1.execute_cmd("보급상자 2 조사")
-        self.assertTrue(self.char1.profile()["discoveries"]["supply_cache"])
         before = self.char1.profile()
+        self.char1.execute_cmd("보급상자 2 조사")
+        self.assertEqual(self.char1.profile(), before)
+        self.assertFalse(before["discoveries"].get("supply_cache"))
         self.char1.execute_cmd("보급상자 조사")
         self.assertEqual(self.char1.profile(), before)
         state = multiplayer_state(self.char1, 100)

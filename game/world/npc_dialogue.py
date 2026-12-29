@@ -7,9 +7,9 @@ from time import time
 
 from evennia.utils.ansi import strip_ansi
 
-from world import rules
+from world import quests, rules
 from world import text as ft
-from world.dialogue_intents import GUIDE_REQUESTS, intents_for, recognize
+from world.dialogue_intents import GUIDE_REQUESTS, MISSION, intents_for, quest_intents, recognize
 from world.multiplayer import after_change, object_by_id, world_change
 from world.targets import (
     TargetSelector,
@@ -25,10 +25,6 @@ from world.targets import (
 CONTEXT_TTL = 180
 TOKEN_LIMIT = 256
 GUIDE_LIMIT = 32
-QUEST_NPCS = {
-    "Commander": ("radio_tower", "outpost_supply_pass", rules.commander_talk),
-    "Pathfinder": ("deep_jungle", "special_supply_pass", rules.jungle_talk),
-}
 
 
 def validate_message(value):
@@ -67,30 +63,55 @@ def accessible(caller, npc):
                 and (not hasattr(npc, "available") or npc.available(caller)))
 
 
-def available(caller, npc, intent):
-    if not accessible(caller, npc):
-        return False
-    if intent.availability == "accessible":
-        return True
-    from world.credential_service import has_credential
-    from world.quests import available as quest_available
+def _quest_id(npc):
+    return next((key for key, data in quests.QUESTS.items() if data["steps"][0][1] == npc.actor_id), None)
 
-    quest_id, credential_id, _ = QUEST_NPCS[type_name(npc)]
-    profile = caller.profile_snapshot()
-    state = profile["quests"][quest_id]
-    if not quest_available(profile, quest_id):
-        return False
-    if intent.availability == "accept":
-        return not state["started"] and not state["claimed"]
-    if intent.availability == "report":
-        return (state["started"] and state["boss_defeated"] and not state["claimed"]
-                and (quest_id != "radio_tower" or state["generator_fixed"]))
-    return state["claimed"] and not has_credential(caller, credential_id)
+
+def _target(npc, identity):
+    from world.actors.spawn import managed_spawn
+
+    spawn = managed_spawn(npc, npc.actor_id)
+    if spawn and npc.location.db.zone_id == spawn.room_id:
+        target = rules.QuestTarget(npc.actor_id, spawn.room_id, spawn.id)
+        if rules.matches_quest_actor(quests.QUESTS[identity], "npc", target):
+            return target
+    return None
+
+
+def declared_intents(npc):
+    intents = intents_for(type_name(npc))
+    if intents is not MISSION:
+        return intents
+    identity = _quest_id(npc)
+    credential = quests.QUESTS[identity].get("rewards", {}).get("credential") if identity else None
+    return quest_intents(npc.definition.profiles["dialogue"], identity, credential)
 
 
 def available_intents(caller, npc):
-    """실행·강조·개인 안내가 공유하는 SSOT 순서의 활성 Intent."""
-    return tuple(item for item in intents_for(type_name(npc)) if available(caller, npc, item))
+    from world.credential_service import has_credential
+
+    if not accessible(caller, npc):
+        return ()
+    intents = declared_intents(npc)
+    if intents_for(type_name(npc)) is not MISSION:
+        return intents
+    identity = _quest_id(npc)
+    if not identity or not _target(npc, identity):
+        return tuple(item for item in intents if item.intent_id == "greeting")
+    status = quests.progress(caller.profile_snapshot(), identity).status
+    enabled = {"accessible"}
+    if status == "available":
+        enabled.add("accept")
+    if status == "reportable":
+        enabled.add("report")
+    if status == "completed" and any(item.intent_id == "reissue" for item in intents):
+        if not has_credential(caller, quests.QUESTS[identity]["rewards"]["credential"]):
+            enabled.add("reissue")
+    return tuple(item for item in intents if item.availability in enabled)
+
+
+def available(caller, npc, intent):
+    return intent in available_intents(caller, npc)
 
 
 def available_dialogue_topics(caller, npc):
@@ -176,21 +197,21 @@ def choose(caller, body, explicit=None):
         context = current_context(caller)
         if context and context["npc_id"] != explicit.id:
             clear_context(caller)
-        return explicit, recognize(intents_for(type_name(explicit)), body)
+        return explicit, recognize(declared_intents(explicit), body)
     context = current_context(caller)
     if context:
         npc = object_by_id(context["npc_id"])
-        intent = recognize(intents_for(type_name(npc)), body)
+        intent = recognize(declared_intents(npc), body)
         if intent:
             return npc, intent
         if body in ("그다음은요", "다음", "그 다음은요"):
             # 후속 질문은 이전 Intent의 읽기 전용 화제만 연결한다.
-            intents = {item.intent_id: item for item in intents_for(type_name(npc))}
-            previous = intents[context["intent_id"]]
+            intents = {item.intent_id: item for item in declared_intents(npc)}
+            previous = intents.get(context["intent_id"], intents["greeting"])
             followup = next((intents[key] for key in previous.next_topics
                             if not intents[key].mutates_state and available(caller, npc, intents[key])), None)
             return npc, followup or (previous if not previous.mutates_state else intents["greeting"])
-    candidates = [(npc, recognize(intents_for(type_name(npc)), body)) for npc in pool]
+    candidates = [(npc, recognize(declared_intents(npc), body)) for npc in pool]
     candidates = [(npc, intent) for npc, intent in candidates if intent]
     if len(candidates) == 1:
         return candidates[0]
@@ -217,6 +238,8 @@ def token_store(caller):
 
 
 def issue_token(caller, npc, intent, *, session=None):
+    if not available(caller, npc, intent):
+        return None
     if session is None:
         sessions = caller.sessions.all()
         session = sessions[0] if len(sessions) == 1 else None
@@ -228,7 +251,8 @@ def issue_token(caller, npc, intent, *, session=None):
     token = secrets.token_urlsafe(24)
     now = time()
     store[token] = {"character_id": caller.id, "npc_id": npc.id, "intent_id": intent.intent_id,
-                    "keyword": intent.keyword, "session": session,
+                    "keyword": intent.keyword, "session": session, "location_id": caller.location.pk,
+                    "actor_id": npc.actor_id, "spawn_id": npc.spawn_id,
                     "issued_at": now, "expires_at": now + CONTEXT_TTL}
     caller.ndb.npc_dialogue_tokens = store
     return token
@@ -244,29 +268,39 @@ def response(caller, npc, intent):
     """원문을 한 번 확정한다. 수신자별 상태로 대사를 다시 생성하지 않는다."""
     kind = type_name(npc)
     if intent.handler == "greet":
-        if kind == "Commander":
-            return "잘 왔네. 통신탑을 되찾을 〈임무〉와 〈진행〉을 알려 주겠네."
-        if kind == "Pathfinder":
-            return "밀림의 탐사로를 살펴 주세요. 〈임무〉와 〈지역〉을 안내하겠습니다."
+        if intents_for(kind) is MISSION:
+            identity = _quest_id(npc)
+            if not identity or not _target(npc, identity):
+                return "안녕하세요."
+            return f"{quests.QUESTS[identity]['name']} 〈임무〉와 〈진행〉, 〈지역〉을 안내하겠습니다."
         topic = intents_for(kind)[1]
         particle = ft.particle(topic.keyword, "을/를")
         return (npc.db.dialogue or description(npc)) + f" 〈{topic.keyword}〉{particle} 물어보세요."
-    if kind in QUEST_NPCS:
-        quest_id, credential_id, _ = QUEST_NPCS[kind]
+    if intents_for(kind) is MISSION:
         from world.content import ITEMS
-        from world.quests import QUESTS, next_step
 
+        identity = _quest_id(npc)
+        data = quests.QUESTS[identity]
+        dialogue = npc.definition.profiles["dialogue"]
         if intent.intent_id == "mission":
-            detail = ("정비기록을 확인하고 발전기를 복구한 뒤 능선 우두머리를 처치하게." if kind == "Commander"
-                      else "관측소와 수몰 도로의 표식을 확인하고 신호 장치를 가동한 뒤 포식자를 처치해 주세요.")
-            return detail + " 〈수락〉으로 시작하고 〈진행〉으로 목표를 확인하세요."
+            detail = dialogue.get("mission", data["name"])
+            if any(role == "hostile" for _, _, role, _ in data["steps"]):
+                detail += " 〈수락〉한 뒤에 참여한 처치만 인정됩니다."
+            else:
+                detail += " 〈수락〉으로 시작하세요."
+            return detail + " 〈진행〉으로 목표를 확인하세요."
         if intent.intent_id == "progress":
-            return QUESTS[quest_id]["hints"][next_step(caller.profile_snapshot(), quest_id)] + " 〈보고〉 조건을 확인하세요."
+            view = quests.progress(caller.profile_snapshot(), identity)
+            suffix = {"available": " 〈수락〉으로 시작하세요.", "reportable": " 〈보고〉할 수 있습니다."}
+            return (view.hint or "선행 임무를 먼저 진행하세요.") + suffix.get(view.status, "")
         if intent.intent_id == "region":
-            return ("초지·수송차·관리동·발전실·능선이 첫 탐사로네." if kind == "Commander"
-                    else "관측소와 수몰 도로에서 좌표를 맞춰 거목 군락을 지나 연구구역으로 가세요.") + " 〈임무〉를 물어보세요."
+            return dialogue.get("region", description(npc)) + " 〈임무〉를 물어보세요."
         if intent.intent_id == "credential":
-            return f"최종 보고를 마치면 {ITEMS[credential_id]['name']}을 지급합니다. 분실·소각 후에는 무료 〈재발급〉이 가능합니다."
+            credential = data["rewards"]["credential"]
+            raw = f"최종 보고를 마치면 {ITEMS[credential]['name']}을 지급합니다."
+            if "reissue" in intent.next_topics:
+                raw += " 분실·소각 후에는 무료 〈재발급〉이 가능합니다."
+            return raw
     if intent.handler == "training":
         offer, commands = npc.training_offer()
         return (npc.db.dialogue or description(npc)) + " " + offer + " 서비스 명령: " + " · ".join(commands)
@@ -316,7 +350,7 @@ def broadcast(caller, npc, raw, *, guide_requested=False, private=False):
 
     from typeclasses.explorers import Explorer
 
-    intents = {item.keyword: item for item in intents_for(type_name(npc))}
+    intents = {item.keyword: item for item in declared_intents(npc)}
     # 같은 raw를 사용하면서 수신자마다 새 Text와 선택 토큰을 만든다.
     for recipient in ((caller,) if private else tuple(caller.location.contents)):
         if not isinstance(recipient, Explorer):
@@ -350,7 +384,7 @@ def deliver(caller, npc, intent, raw, personal="", selection=None, *, guide_requ
         caller.ndb.npc_dialogue_tokens = store
     remember(caller, npc, intent)
     # 진행 안내만 개인 프로필에서 계산된다. 공공 대사와 개인 보상 경계는 유지한다.
-    private = type_name(npc) in QUEST_NPCS and intent.intent_id == "progress"
+    private = intent.intent_id == "progress"
     broadcast(caller, npc, raw, guide_requested=guide_requested, private=private)
     if personal:
         caller.msg(ft.text(ft.token("reward", personal)))
@@ -362,51 +396,50 @@ def deliver(caller, npc, intent, raw, personal="", selection=None, *, guide_requ
                            ft.token("command", "대화"), ft.token("muted", "를 사용하세요."), kind="event"))
 
 
+def reward_message(change):
+    from world.content import ITEMS
+
+    parts = []
+    if change.xp:
+        parts.append(f"경험치 {change.xp}")
+    if change.credits:
+        parts.append(f"보급칩 {change.credits}개")
+    parts.extend(f"{ITEMS[item]['name']} {count}개" for item, count in change.give)
+    parts.extend(ITEMS[item]["name"] for item in (change.equipment, change.credential) if item)
+    return "받은 보상: " + ", ".join(parts) if parts else ""
+
+
 def execute(caller, npc, intent, *, selection=None, guide_requested=False):
     if not available(caller, npc, intent):
         raise rules.RuleError("지금은 이 NPC의 해당 키워드를 사용할 수 없습니다. 위치·시야·비전투·임무 조건을 확인하세요.")
     if not intent.mutates_state:
-        deliver(caller, npc, intent, response(caller, npc, intent), guide_requested=guide_requested)
+        deliver(caller, npc, intent, response(caller, npc, intent), selection=selection,
+                guide_requested=guide_requested)
         return
-    from world.content import ITEMS
-    from world.credential_service import issuer_talk, reissue_credential
+    from world.actions.effects import deliver_read_only
+    from world.credential_service import issuer_talk
+
+    identity = _quest_id(npc)
+
+    def resolve_target():
+        if not accessible(caller, npc) or _quest_id(npc) != identity or intent not in declared_intents(npc):
+            raise rules.RuleError("현재 상태에서 사용할 수 없는 행동입니다.")
+        target = _target(npc, identity)
+        if not target:
+            raise rules.RuleError("지정된 담당자가 아닙니다.")
+        return target
 
     with world_change():
-        if not available(caller, npc, intent):
-            raise rules.RuleError("현재 상태에서 사용할 수 없는 행동입니다.")
-        quest_id, credential_id, operation = QUEST_NPCS[type_name(npc)]
+        change = issuer_talk(caller, identity, intent.intent_id, resolve_target)
         if intent.intent_id == "reissue":
-            reissue_credential(caller, credential_id)
             raw = "출입증을 무료로 재발급했습니다. 〈출입증〉 안내를 확인하세요."
-            personal = ITEMS[credential_id]["name"] + "을 무료로 재발급받았다."
+        elif intent.intent_id == "accept":
+            raw = "임무를 맡겼습니다. 〈진행〉으로 다음 목표를 확인하세요."
         else:
-            before = caller.profile_snapshot()
-
-            def guarded(profile):
-                state = profile["quests"][quest_id]
-                if intent.intent_id == "accept" and (state["started"] or state["claimed"]):
-                    raise rules.RuleError("이미 수락한 임무입니다.")
-                if intent.intent_id == "report" and not (state["started"] and state["boss_defeated"] and not state["claimed"]):
-                    raise rules.RuleError("최종 보고 조건을 충족하지 않았습니다.")
-                return operation(profile)
-
-            result, granted, boss_granted = issuer_talk(caller, credential_id, guarded)
-            if result != ("start" if intent.intent_id == "accept" else "complete"):
-                raise rules.RuleError("임무 상태 변경을 완료하지 못했습니다.")
-            raw = ("임무를 맡겼습니다. 〈진행〉으로 다음 목표를 확인하세요." if result == "start"
-                   else "탐사를 마쳤습니다. 수고했습니다. 〈출입증〉을 안내하겠습니다.")
-            personal = ""
-            if result == "complete":
-                from world.content.item_mapping import BOSS_REWARDS
-
-                after = caller.profile_snapshot()
-                personal = f"경험치 {after['xp'] - before['xp']}, 보급칩 {after['credits'] - before['credits']}개, 붕대 3개를 받았다."
-                if granted:
-                    personal += " " + ITEMS[credential_id]["name"] + "을 받았다."
-                if boss_granted:
-                    personal += " " + ITEMS[BOSS_REWARDS[quest_id]]["name"] + "을 받았다."
-        from world.actions.effects import deliver_read_only
-
+            raw = "탐사를 마쳤습니다. 수고했습니다."
+            if "credential" in intent.next_topics:
+                raw += " 〈출입증〉을 안내하겠습니다."
+        personal = reward_message(change)
         after_change(lambda: deliver_read_only(
             lambda: deliver(caller, npc, intent, raw, personal, selection),
         ))
@@ -448,8 +481,10 @@ def resolve_keyword(caller, token, session):
             or not row["issued_at"] <= time() < row["expires_at"]):
         raise rules.RuleError("대화 선택이 만료되었거나 유효하지 않습니다. NPC에게 다시 말을 걸어 주세요.")
     npc = object_by_id(row["npc_id"])
-    intent = next((item for item in intents_for(type_name(npc)) if item.intent_id == row["intent_id"] and item.keyword == row["keyword"]), None) if npc else None
-    if not npc or not intent or not available(caller, npc, intent):
+    intent = next((item for item in declared_intents(npc) if item.intent_id == row["intent_id"] and item.keyword == row["keyword"]), None) if npc else None
+    if (not npc or not intent or row["location_id"] != getattr(caller.location, "pk", None)
+            or (row["actor_id"], row["spawn_id"]) != (npc.actor_id, npc.spawn_id)
+            or not available(caller, npc, intent)):
         raise rules.RuleError("원래 NPC 또는 해당 키워드를 지금 사용할 수 없습니다.")
     return npc, intent
 
@@ -458,5 +493,5 @@ def discovery(npc, caller):
     target = dialogue_target_text(caller, npc)
     if target is None:
         return "선택 번호를 확인할 수 없어 말 걸기 안내를 제공하지 않습니다."
-    topics = " · ".join(item.keyword for item in intents_for(type_name(npc)) if not item.mutates_state)
+    topics = " · ".join(item.keyword for item in available_intents(caller, npc) if not item.mutates_state)
     return f"말 걸기: '{target}에게 안녕 · {target}에게 안녕 말 / 화제: {topics}"

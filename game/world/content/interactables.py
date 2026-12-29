@@ -8,6 +8,7 @@ ACTIONS = {
     "AdminKeyCabinet": ("조사",),
     "Commander": (),
     "Container": ("넣어", "꺼내"),
+    "QuestInspection": ("조사",),
     "MaintenanceLog": ("조사",),
     "SupplyCache": ("조사",),
     "Generator": ("수리",),

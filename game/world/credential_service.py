@@ -1,12 +1,11 @@
 """출입증은 backend와 무관한 ItemEntity SSOT이며 임무는 재발급 근거다."""
 
-from world import rules
+from world import quests, rules
 from world.content import ITEMS
+from world.content.quest_data import CREDENTIAL_QUESTS
 from world.item_entities import api
 from world.item_entities.services import lock_character_items
 from world.multiplayer import world_change
-
-CREDENTIAL_QUESTS = {"outpost_supply_pass": "radio_tower", "special_supply_pass": "deep_jungle"}
 
 
 def credential_items(character):
@@ -19,7 +18,8 @@ def has_credential(character, credential_id):
 
 
 def grant_credential(character, credential_id):
-    if credential_id not in CREDENTIAL_QUESTS:
+    definition = ITEMS.get(credential_id, {})
+    if definition.get("item_type") != "credential":
         raise rules.RuleError("알 수 없는 출입증입니다.")
     with world_change():
         locked = lock_character_items(character)
@@ -29,32 +29,65 @@ def grant_credential(character, credential_id):
 
 def reissue_credential(character, credential_id):
     with world_change():
+        if credential_id not in CREDENTIAL_QUESTS:
+            raise rules.RuleError("재발급할 수 없는 출입증입니다.")
         lock_character_items(character)
         if not character.profile_snapshot()["quests"][CREDENTIAL_QUESTS[credential_id]]["claimed"]:
             raise rules.RuleError("임무 최종 보고를 마친 뒤 재발급받을 수 있습니다.")
         return grant_credential(character, credential_id)
 
 
-def issuer_talk(character, credential_id, operation):
-    """기존 pure 보상과 출입증 생성, profile 저장을 동일 transaction에서 처리한다."""
+def _apply(profile, quest_id, change):
+    if change.flag:
+        profile["quests"][quest_id][change.flag] = True
+    if change.discovery:
+        profile["discoveries"][change.discovery] = True
+    for item, amount in change.submit:
+        rules.consume(profile, item, amount, operation="submit")
+    for item, amount in change.give:
+        rules.add_item(profile, item, amount)
+    if change.xp:
+        rules.gain_xp(profile, change.xp)
+    profile["credits"] += change.credits
+
+
+def _execute(character, quest_id, action, resolve_target, *, powered=False):
     with world_change():
-        lock_character_items(character)
-        granted = False
-        boss_granted = False
+        locked = lock_character_items(character)
+        target = resolve_target()
+        profile = character.profile()
+        owned = {row.definition_id for row in locked.values()}
+        if action == "reissue":
+            rules.require_peace(profile)
+            data = quests.QUESTS.get(quest_id, {})
+            credential = data.get("rewards", {}).get("credential")
+            if (not credential or CREDENTIAL_QUESTS.get(credential) != quest_id
+                    or not rules.matches_quest_actor(data, "npc", target)
+                    or not profile["quests"][quest_id]["claimed"] or credential in owned):
+                raise rules.RuleError("출입증을 재발급할 수 없습니다.")
+            change = rules.QuestChange(credential=credential)
+        else:
+            change = rules.quest_change(profile, quest_id, action, target, powered=powered, owned=owned)
+            if not change.allowed:
+                raise rules.RuleError(change.reason)
 
-        def talk(profile):
-            nonlocal granted, boss_granted
-            result = operation(profile)
-            if result == "complete":
-                from world.content.item_mapping import BOSS_REWARDS
+        if change.equipment:
+            api.create_item(change.equipment, location_kind="inventory", owner_object=character)
+        if change.credential:
+            grant_credential(character, change.credential)
+        # Power-only restoration and replacement passes leave the profile untouched.
+        if change.flag or change.discovery:
+            character.accrue_recovery(profile)
+            _apply(profile, quest_id, change)
+            character.save_profile(profile)
+        return change
 
-                identity = BOSS_REWARDS[CREDENTIAL_QUESTS[credential_id]]
-                if not any(row.definition_id == identity for row in api.items_owned_by(character)):
-                    api.create_item(identity, location_kind="inventory", owner_object=character)
-                    boss_granted = True
-            if profile["quests"][CREDENTIAL_QUESTS[credential_id]]["claimed"] and not has_credential(character, credential_id):
-                grant_credential(character, credential_id)
-                granted = True
-            return result
 
-        return character.change(talk), granted, boss_granted
+def issuer_talk(character, quest_id, action, resolve_target):
+    if action not in ("accept", "report", "reissue"):
+        raise rules.RuleError("지원하지 않는 임무 행동입니다.")
+    return _execute(character, quest_id, action, resolve_target)
+
+
+def inspect_quest(character, quest_id, resolve_target, *, powered=False):
+    return _execute(character, quest_id, "inspect", resolve_target, powered=powered)

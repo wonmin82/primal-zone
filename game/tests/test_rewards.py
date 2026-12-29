@@ -104,6 +104,8 @@ class RewardTests(WorldCommandTest):
         first = self.party(self.players[0], self.players[1])
         second = self.party(self.players[2], self.players[3])
         boss = room_enemies(self.rooms["ridge"])[0]
+        for player in self.players[::2]:
+            player.change(lambda p: p["quests"]["radio_tower"].update(started=True))
         for player in self.players:
             player.location = self.rooms["ridge"]
             boss.engage(player, now=100)
@@ -133,8 +135,10 @@ class RewardTests(WorldCommandTest):
         take_loot(self.players[0], now=106)
         take_loot(self.players[2], now=106)
         self.assertEqual(sum(p.profile()["credits"] - 20 for p in self.players), 50)
-        self.assertTrue(all(p.profile()["quests"]["radio_tower"]["boss_defeated"] for p in self.players[:4]))
-        self.assertFalse(self.players[4].profile()["quests"]["radio_tower"]["boss_defeated"])
+        self.assertEqual([p.profile()["quests"]["radio_tower"]["boss_defeated"] for p in self.players],
+                         [True, False, True, False, False])
+        self.assertEqual([p.profile()["kills"] for p in self.players], [1, 1, 1, 1, 0])
+        self.assertEqual(sum(p.profile()["inventory"].get("fang", 0) for p in self.players), 1)
 
     def test_party_departure_removes_combat_and_contribution(self):
         party = self.party(self.char1, self.char2)

@@ -7,6 +7,7 @@ Action Gateway의 world_change 안에서 실행하고 출력은 최종 커밋 �
 from world import rules
 from world import text as ft
 from world.content import ENEMIES, ITEMS, ROOMS, SALVAGE_CREDIT_RATE, SHOP_CATALOGS
+from world.credential_service import inspect_quest
 from world.currency import format_currency
 from world.multiplayer import after_change
 from world.presentation import medical_recovery, rest_recovery
@@ -27,8 +28,14 @@ def adminkeycabinet(provider, caller, action, args):
     return issue_key(caller, provider)
 
 
+def _inspect(provider, caller, quest_id):
+    from world.quest_inspection import resolve_target
+
+    return inspect_quest(caller, quest_id, lambda: resolve_target(caller, provider))
+
+
 def maintenancelog(provider, caller, action, args):
-    caller.change(rules.read_record)
+    _inspect(provider, caller, "radio_tower")
     notify(caller, ft.text(content_name('maintenance_log'), '을 펼쳐 복구 절차를 읽었다.\n  ', ft.item('generator_repair_part'), ' 3개로 ', content_name('generator'), '를 수리하면 능선의 문을 열 수 있다.\n  ', ft.named('hostile', ENEMIES['alpha']['name'], '이/가'), ' 몸을 낮추면 다음 차례에는 ', ft.token('command', '견제'), '로 공격을 약화시키고 부상은 치료할 것.'))
 
 
@@ -36,16 +43,15 @@ def supplycache(provider, caller, action, args):
     profile = caller.profile_snapshot()
     generator_fixed = profile['quests']['radio_tower']['generator_fixed']
     existing_parts = profile['inventory'].get('generator_repair_part', 0)
-    caller.change(rules.claim_cache)
-    missing_parts = 0 if generator_fixed else max(0, 3 - existing_parts)
+    change = _inspect(provider, caller, "radio_tower")
+    missing_parts = dict(change.give).get("generator_repair_part", 0)
     notify(caller, ft.text(ft.token('object', provider.key), '에서 ', ft.item('bandage'), ' 2개', ft.text(', ', ft.item('generator_repair_part'), f' {missing_parts}개') if missing_parts else '', '와 ', ft.item('expedition_tag'), '를 찾아 챙겼다.', ' 정비용 회수부품은 기존 보유량을 포함해 3개를 확보했다.' if existing_parts and (not generator_fixed) else ''))
 
 
 def generator(provider, caller, action, args):
-    before = caller.profile()['xp']
     from world.facilities import restore_outpost_power
-    restore_outpost_power(caller)
-    gained = caller.profile()['xp'] - before
+
+    gained = restore_outpost_power(caller, provider).xp
     body = ft.text(ft.named('object', provider.key, '이/가'), ' 다시 돌아가기 시작했다. 공용 조명에 전력이 들어왔다.')
     if gained:
         body = ft.text(body, ' 능선 진입문이 열렸다.\n복구 작업으로 ', ft.token('reward', f'경험치 {gained}'), '를 얻었다.')
@@ -163,9 +169,9 @@ def shopkeeper(provider, caller, action, args):
 
 
 def junglemarker(provider, caller, action, args):
-    newly_marked = caller.change(lambda profile: rules.jungle_mark(profile, provider.quest_flag))
+    change = _inspect(provider, caller, "deep_jungle")
     notify(caller, ft.text(ft.token('object', provider.key), '을 살펴 선발대의 경로를 확인했다.'))
-    return newly_marked
+    return bool(change.give)
 
 
 def watermarker(provider, caller, action, args):
@@ -174,7 +180,7 @@ def watermarker(provider, caller, action, args):
 
 
 def signaldevice(provider, caller, action, args):
-    caller.change(rules.open_jungle_gate)
+    _inspect(provider, caller, "deep_jungle")
     notify(caller, ft.text(ft.item('jungle_cell'), '로 ', ft.token('object', provider.key), '의 좌표를 맞추자 연구구역의 문이 열렸다.'))
 
 

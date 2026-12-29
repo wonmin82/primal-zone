@@ -27,8 +27,9 @@ def reconcile_facilities():
                 script.db.facilities = after
 
 
-def restore_outpost_power(caller):
-    from world import rules
+def restore_outpost_power(caller, provider):
+    from world.credential_service import inspect_quest
+    from world.quest_inspection import resolve_target
 
     script = lifecycle_script()
     try:
@@ -40,18 +41,13 @@ def restore_outpost_power(caller):
                 script = create_script(WorldLifecycle, autostart=False)
             state = normalize_facility_state(deserialize(script.db.facilities))
             previous = state["states"]["outpost_power"]
-            profile = caller.profile()
-            rules.require_peace(profile)
-            if profile["quests"]["radio_tower"]["generator_fixed"]:
-                # 이전 버전에서 개인 복구를 마친 캐릭터도 새 공용 조명을 가동할 수 있다.
-                # 개인 보상/부품/flag를 다시 처리하지 않는다.
-                if previous:
-                    raise rules.RuleError("이미 발전기를 복구했습니다.")
-            else:
-                caller.change(rules.fix_generator)
-            state["states"]["outpost_power"] = True
-            script.db.facilities = state
-            after_change(lambda: push_lighting("outpost_power" if not previous else None))
+            change = inspect_quest(caller, "radio_tower", lambda: resolve_target(caller, provider),
+                                   powered=previous)
+            if change.restore_power:
+                state["states"]["outpost_power"] = True
+                script.db.facilities = state
+                after_change(lambda: push_lighting("outpost_power"))
+            return change
     except Exception:
         if script:
             script.attributes.reset_cache()

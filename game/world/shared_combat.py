@@ -445,16 +445,21 @@ def _finish_death(enemy, now, rng=None):
 def _settle_death(enemy, now, rng):
     from typeclasses.loot import Corpse
 
+    from world.actors.spawn import managed_spawn
+
     groups = reward_groups(enemy, now)
     fallen = ft.text(
         ft.named("hostile", enemy.key, "이/가"), " 더는 버티지 못하고 바닥에 쓰러졌다."
     )
     for participant in active_players(enemy):
         deliver_combat_message(participant, fallen)
+    definition = enemy.combat_profile
+    quest = definition.get("boss_quest")
+    spawn = managed_spawn(enemy, enemy.actor_id) if quest else None
+    target = rules.QuestTarget(enemy.actor_id, enemy.location.db.zone_id, spawn.id) if spawn else None
     enemy.db.state = "respawning"
     enemy.db.suppressions = {}
     enemy.db.respawn_at = now + CORPSE_TTL_SECONDS + RESPAWN_DELAY_SECONDS
-    definition = enemy.combat_profile
     for identity, xp in rules.reward_allocation(
         definition["xp"], groups
     ).items():
@@ -463,8 +468,10 @@ def _settle_death(enemy, now, rng):
         player.accrue_recovery(profile, now)
         rules.gain_xp(profile, xp)
         profile["kills"] += 1
-        if definition.get("boss_quest"):
-            profile["quests"][definition["boss_quest"]]["boss_defeated"] = True
+        if target:
+            change = rules.quest_change(profile, quest, "kill", target, eligible=True)
+            if change.allowed:
+                profile["quests"][quest][change.flag] = True
         player.save_profile(profile)
         message = view.reward(xp)
         deliver_combat_message(player, message)

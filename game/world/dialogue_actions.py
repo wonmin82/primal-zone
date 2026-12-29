@@ -33,7 +33,7 @@ def speech(context):
             raise RuleError("대화 입력은 하나만 지정하세요.")
         if token is not None:
             npc, intent = dialogue.resolve_keyword(caller, token, effect.session)
-            request.update(npc=npc, intent=intent, selection=token if intent.mutates_state else None)
+            request.update(npc=npc, intent=intent, selection=token)
             original = f"{npc.key}에게 {intent.keyword}"
         elif effect.roles.get("subject"):
             npc, = effect.roles["subject"]
@@ -64,7 +64,10 @@ def speech(context):
             dialogue.react(caller, request["body"], request["explicit"], invoke=select)
         elif not request["intent"].mutates_state:
             current = effect.roles.get("subject", (request["npc"],))
-            dialogue.execute(caller, current[0], request["intent"])
+            selection = request.get("selection")
+            if selection and dialogue.resolve_keyword(caller, selection, effect.session) != (current[0], request["intent"]):
+                raise RuleError("원래 NPC 또는 해당 키워드를 지금 사용할 수 없습니다.")
+            dialogue.execute(caller, current[0], request["intent"], selection=selection)
         return ActionResult()
 
     read = context.effect("read_dialogue", read_dialogue)

@@ -155,7 +155,13 @@ class Phase6RuntimeTests(WorldCommandTest):
     def test_unique_rewards_atomic_repeat_safe_and_policy(self):
         for quest, identity in BOSS_REWARDS.items():
             credential = "outpost_supply_pass" if quest == "radio_tower" else "special_supply_pass"
-            operation = rules.commander_talk if quest == "radio_tower" else rules.jungle_talk
+            from world.test_quest_changes import COMMANDER, GUIDE
+
+            target = COMMANDER if quest == "radio_tower" else GUIDE
+
+            def report(target=target, quest=quest):
+                return credential_service.issuer_talk(self.char1, quest, "report", lambda: target)
+
             self.char1.change(lambda p: p["quests"][quest].update(started=True, boss_defeated=True, **({"generator_fixed": True} if quest == "radio_tower" else {})))
             before = self.state()
             original = api.create_item
@@ -164,15 +170,17 @@ class Phase6RuntimeTests(WorldCommandTest):
                     raise RuntimeError("unique create")
                 return original(definition, **kwargs)
             with patch.object(api, "create_item", side_effect=fail), self.assertRaises(RuntimeError):
-                credential_service.issuer_talk(self.char1, credential, operation)
+                report()
             self.assertEqual(self.state(), before)
             with patch.object(self.char1, "save_profile", side_effect=RuntimeError("save")), self.assertRaises(RuntimeError):
-                credential_service.issuer_talk(self.char1, credential, operation)
+                report()
             self.assertEqual(self.state(), before)
-            self.assertEqual(credential_service.issuer_talk(self.char1, credential, operation), ("complete", True, True))
+            reward = report()
+            self.assertEqual((reward.flag, reward.credential, reward.equipment), ("claimed", credential, identity))
             row = api.items_owned_by(self.char1).get(definition_id=identity)
             after = self.state()
-            credential_service.issuer_talk(self.char1, credential, operation)
+            with self.assertRaises(rules.RuleError):
+                report()
             self.assertEqual(self.state(), after)
             for action in ("drop", "give", "sell", "burn", "consume", "loot", "unknown"):
                 with self.subTest(action=action), self.assertRaises(ValidationError):

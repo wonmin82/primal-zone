@@ -78,6 +78,10 @@ for function in ("adminkeycabinet", "maintenancelog", "supplycache", "junglemark
     key = "수리" if function == "generator" else "조사"
     effect("world." + function, key, "world." + function, r"(?P<provider>.+)", function, required=True)
 
+services.append(ServiceDefinition("room_npc.inspect", handlers.inspect_quest, config_schema=CONFIG, presenter=render))
+effect("world.quest_inspect", "조사", "world.quest_inspect", r"(?P<provider>.+)", "quest_inspect",
+       required=True, service="room_npc.inspect")
+
 services.append(ServiceDefinition("room_npc.door", handlers.door, config_schema=CONFIG, presenter=render))
 for key in ("열어", "닫아", "잠궈", "풀어"):
     identity = "door." + VERB_IDS[key]

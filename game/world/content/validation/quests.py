@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from world.content.interactables import ACTIONS
 from world.content.items import ITEMS
 from world.content.validation.quest_effects import investigation_errors, reward_errors
-from world.dialogue_intents import intents_for
+from world.dialogue_intents import intent_errors, intents_for, quest_intents
 
 # 기존 서비스가 직접 읽거나 쓰는 저장 키와 실제 제공자만 고정한다.
 # 이후 임무의 진행 방식은 이 표로 제한하지 않는다.
@@ -220,12 +220,28 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                 intents = {intent.intent_id for intent in intents_for(kind)} if _text(kind) else set()
                 if not {"accept", "report"} <= intents:
                     issues.append(f"{source}: {target}의 수락·보고 역할이 없습니다.")
+                elif flag == "started" and registry and target in registry.npc_links:
+                    dialogue = registry.actors[target].profiles["dialogue"]
+                    rewards = quest.get("rewards")
+                    credential = rewards.get("credential") if isinstance(rewards, Mapping) else None
+                    topics = quest_intents(dialogue, identity, credential)
+                    issues.extend(intent_errors(target, topics))
+                    hints = rooms[row["room"]].get("hints", ())
+                    if isinstance(hints, (list, tuple)):
+                        for hint in hints:
+                            if (isinstance(hint, Mapping) and hint.get("target") == target and "intent" in hint
+                                    and hint["intent"] not in tuple(item.intent_id for item in topics)):
+                                issues.append(f"{source}: {target}의 미지원 임무 화제 {hint['intent']}")
             elif identity not in LEGACY_BINDINGS and (
                     not isinstance(row.get("actions"), (tuple, list)) or "조사" not in row["actions"]
                     or not _text(row.get("typeclass")) or "조사" not in ACTIONS.get(row["typeclass"], ())):
                 issues.append(f"{source}: {target} 조사 행동 누락")
             elif not row.get("actions"):
                 issues.append(f"{source}: 조사 대상 {target}의 행동이 없습니다.")
+
+    for facility, row in interactables.items():
+        if isinstance(row, Mapping) and row.get("typeclass") == "QuestInspection" and facility not in owners:
+            issues.append(f"interactables/{facility}: 임무 조사 단계 연결 누락")
 
     for enemy_id, enemy in enemies.items():
         if isinstance(enemy, Mapping) and (enemy.get("boss") or "boss_quest" in enemy):

@@ -38,6 +38,7 @@ class RoomNpcActionsTests(NativeItemTest, WorldCommandTest):
         from commands.registry import COMMANDS
 
         self.assertIn("game.room_npc", self.index.packages)
+        self.assertEqual(self.index.actions["world.quest_inspect"].verb_id, "game.inspect")
         migrated = {"열어", "닫아", "잠궈", "풀어", "조사", "수리", "소각", "목록", "사", "팔아",
                     "가치", "회복", "휴식", "배워", "배분", "재분배", "교환", "환율"}
         self.assertFalse(migrated.intersection(command.key for command in COMMANDS))

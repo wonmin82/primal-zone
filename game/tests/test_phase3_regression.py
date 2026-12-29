@@ -571,8 +571,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         npcs = [create_actor("commander", self.char1.location) for _ in range(2)]
         for npc in npcs:
             npc.tags.add("commander", category="primal_actor_spawn")
-        self.assertEqual(render(context_for(self.char1, observed_at=100)),
-                         "'윤대장 1에게 안녕 · '윤대장 2에게 안녕")
+        self.assertEqual(render(context_for(self.char1, observed_at=100)), "")
         normal_hint = selector_hint(npcs, "npc", room_snapshot(self.char1, 100).labels)
         self.assertEqual(normal_hint.segments[-1],
                          {"role": "text", "text": "를 확인할 수 있다."})
@@ -592,7 +591,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertNotIn("None", hint)
         self.assertIn("선택", hint)
         self.assertIn("윤대장 2에게", discovery(npcs[1], self.char1))
-        self.assertEqual(render(context_for(self.char1, observed_at=100)), "'윤대장 2에게 안녕")
+        self.assertEqual(render(context_for(self.char1, observed_at=100)), "")
         rows = multiplayer_state(self.char1, now=100)["interactables"]
         self.assertEqual([row["label"] for row in rows], ["윤대장 2"])
         self.assertNotIn("None", str(rows))
@@ -640,9 +639,10 @@ class Phase3EnemySelectionTests(NativeItemTest):
             self.assertEqual(list(SelectionNumber.objects.order_by("pk").values()), numbers)
             self.assertEqual(list(NumberScope.objects.order_by("pk").values()), scopes)
             result = execute(self.char1, self.session, from_web({**live, "request_id": "live-provider"}, index), index)
-            self.assertEqual(result.status, ResultStatus.SUCCESS)
+            self.assertEqual(result.status, ResultStatus.REFUSED)
             self.assertEqual(effect.call_count, 1)
             self.assertEqual(effect.call_args.args[0], boxes[1])
+            self.assertEqual((self.char1.profile_snapshot(), list(ItemEntity.objects.order_by("pk").values())), before)
 
 
 @override_settings(ACTION_CONTENT_PACKAGES=("world.actions.validation_content",))

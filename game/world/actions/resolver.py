@@ -254,6 +254,13 @@ def provider_definition(reference, *, entity=None):
 
         if not isinstance(entity, NumberedObjectMixin):
             raise RuleError("선언형 객체는 원자적 Provider 생명주기 타입이 필요합니다.")
+        # A registered investigation replaces the facility type's default effect.
+        from world.quest_inspection import investigation_for
+
+        definition = entity.db.selection_definition_id
+        if isinstance(definition, str) and definition.startswith("interactable:"):
+            if investigation_for(definition.removeprefix("interactable:")):
+                return "world.quest_inspect"
     return (getattr(entity, "action_provider_definition", None) or entity.db.action_provider_id) if hasattr(entity, "db") else None
 
 

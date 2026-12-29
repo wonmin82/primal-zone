@@ -284,6 +284,19 @@ class Decisions(TestCase):
         with self.assertRaises(ValueError):
             self.register().require_valid()
 
+    def test_t36_investigation_facility_requires_exactly_one_step(self):
+        self.prepare()
+        station = dict(INTERACTABLES["marker"], typeclass="QuestInspection", name="검사 장치")
+        self.enterContext(patch.dict(INTERACTABLES, {"station": station}))
+        self.assertIn("station: 임무 조사 단계 연결 누락", str(self.register().issues))
+        steps = self.data["steps"]
+        self.data["steps"] = (*steps[:2], ("sent", "station", "object", "제출"), *steps[2:])
+        self.data["hints"] = ("수락", "조사", "제출", "처치", "보고", "완료")
+        self.data["investigations"]["sent"] = {"repeat": "이미 제출했습니다."}
+        self.register().require_valid()
+        self.data["steps"] = (steps[0], ("checked", "station", "object", "조사"), *self.data["steps"][2:])
+        self.assertIn("station 중복 연결", str(self.register().issues))
+
     def test_t36_kill_hint_cannot_precede_required_investigation(self):
         self.prepare()
         for key in ("steps", "hints"):
