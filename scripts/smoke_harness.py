@@ -52,7 +52,7 @@ def verify_owner(run, env):
     owner = env.get("PRIMAL_SMOKE_OWNER")
     if (run.parent != (ROOT / "work/smoke").resolve() or run != run.resolve()
             or env.get("PRIMAL_SMOKE_RUN_DIR") != str(run) or not owner
-            or content not in ("normal", "probe")
+            or content not in ("normal", "probe", "trial")
             or env.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke"
             or "TEST_DB_PATH" in env or any(key.startswith("PRIMAL_DB_") for key in env)
             or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in (marker, database))):
@@ -96,7 +96,7 @@ class Harness:
         parent = ROOT / "work" / "smoke"
         parent.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix=self.mode + "-", dir=parent)).resolve()
-        if content not in ("normal", "probe"):
+        if content not in ("normal", "probe", "trial"):
             raise ValueError("지원하지 않는 격리 구성입니다.")
         game = self.run_dir / "game"
         for folder in ("commands", "typeclasses", "world", "web", "server/conf"):
@@ -108,6 +108,10 @@ class Harness:
             shutil.copyfile(ROOT / "game/tests/installation_probe.py", probe)
         else:
             probe.unlink()
+        if content == "trial":
+            target = game / "world/content/trial"
+            target.mkdir()
+            shutil.copyfile(ROOT / "game/tests/trial/region.py", target / "__init__.py")
         (game / "server" / "logs").mkdir()
         (game / "server" / "conf" / "secret_settings.py").write_text(
             f"SECRET_KEY = {secrets.token_urlsafe(48)!r}\n", encoding="utf-8")

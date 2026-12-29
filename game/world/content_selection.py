@@ -8,10 +8,16 @@ _selected = None
 
 def select_probe():
     """격리 시험 실행기만 호출한다. 경로나 외부 입력은 받지 않는다."""
+    select_isolated("probe")
+
+
+def select_isolated(name):
     global _selected
+    if name not in ("probe", "trial"):
+        raise ValueError("등록되지 않은 격리 구성입니다.")
     if _selected is not None or "world.content" in sys.modules:
         raise RuntimeError("콘텐츠 등록 목록은 최초 선택 후 바꿀 수 없습니다.")
-    _selected = (*_DEFAULT, "probe")
+    _selected = (*_DEFAULT, name)
 
 
 def selected_regions():

@@ -1,5 +1,6 @@
-"""일반 → 단일 방 시험 → 일반의 새 설치·실서버 재접속·재기동 인수 검사."""
+"""일반 → 격리 시험 → 일반의 새 설치·실서버 재접속·재기동 인수 검사."""
 
+import argparse
 import asyncio
 import json
 import shutil
@@ -16,6 +17,7 @@ FIXTURE = Path(__file__).with_name("installation_fixture.py").resolve()
 
 
 def run(harness, mode):
+    harness.owned_database_fingerprint()
     result = subprocess.run([sys.executable, str(FIXTURE), mode], cwd=harness.run_dir / "game",
                             input=json.dumps(harness.credentials), env=harness.env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, encoding="utf-8")
@@ -26,7 +28,7 @@ def run(harness, mode):
         print(lines[0], "실패 주입", mode)
     else:
         assert not result.returncode, result.stdout
-        if mode not in ("history", "damage", "crossed"):
+        if mode not in ("history", "damage", "crossed", "install"):
             record = json.loads(lines.pop())
             print(*lines, sep="\n")
             return record
@@ -46,7 +48,8 @@ async def login(harness, first):
                 state = await client.act("윤대장에게 수락 말", lambda s: "정비기록" in s["quest"])
             assert ("정비기록" in state["quest"]) == (index == 0)
             if harness.env["PRIMAL_SMOKE_CONTENT"] == "normal":
-                assert "검사 안내원" not in json.dumps(state, ensure_ascii=False)
+                payload = json.dumps(state, ensure_ascii=False)
+                assert not any(text in payload for text in ("검사 안내원", "시험 안내원", "시험 통로", "trial_"))
         finally:
             await client.close()
     await asyncio.to_thread(harness.graceful_stop)
@@ -61,6 +64,20 @@ def same(before, after):
         assert before[key] == after[key], key
 
 
+def reject_foreign(project, source):
+    before = source.owned_database_fingerprint()
+    for overrides in ({"PRIMAL_SMOKE_RUN_DIR": str(source.run_dir)},
+                      {"PRIMAL_SMOKE_OWNER": source.env["PRIMAL_SMOKE_OWNER"]},
+                      {"PRIMAL_SMOKE_CONTENT": source.env["PRIMAL_SMOKE_CONTENT"]}):
+        result = subprocess.run(
+            [sys.executable, "-c", "from server.conf.smoke_support import owned_run; owned_run()"],
+            cwd=project.run_dir / "game", env=dict(project.env, **overrides),
+            capture_output=True, timeout=30, encoding="utf-8")
+        assert result.returncode and "RuntimeError: " in result.stderr and "smoke" in result.stderr, result.stderr
+    assert source.owned_database_fingerprint() == before
+    print("T04 T30 연결 전 경로·소유자·등록 거부", project.env["PRIMAL_SMOKE_CONTENT"])
+
+
 def check_copy(project, source, mode):
     source.owned_database_fingerprint()
     with tempfile.TemporaryDirectory(dir=project.run_dir.parent) as temp:
@@ -73,6 +90,12 @@ def check_copy(project, source, mode):
         shutil.copyfile(source.run_dir / database, copy.run_dir / database)
         before = copy.owned_database_fingerprint()
         run(copy, mode)
+        if mode in ("create", "number", "delivery"):
+            if mode != "delivery":
+                # Retry prepare_world on the original failed database, without migrating.
+                run(copy, "install")
+            result = run(copy, "committed")
+            print("T05", mode, "커밋 후 독립 조회", result["world"])
         if mode == "crossed":
             assert before == copy.owned_database_fingerprint()
 
@@ -84,13 +107,20 @@ def scenario(harness, content):
     if content == "probe":
         run(harness, "create")
         run(harness, "number")
-    run(harness, "delivery")
+    if content == "trial":
+        schema = harness.owned_database_fingerprint()
+        for fault in ("create", "number", "delivery"):
+            check_copy(harness, harness, fault)
+        assert schema == harness.owned_database_fingerprint()
+        run(harness, "install")
+    else:
+        run(harness, "delivery")
     initial = run(harness, "initial")
-    if content == "probe":
+    if content != "normal":
         check_copy(harness, harness, "damage")
     asyncio.run(login(harness, True))
     same(initial, run(harness, "restart"))
-    before = run(harness, "move") if content == "probe" else initial
+    before = run(harness, "move") if content != "normal" else initial
     asyncio.run(login(harness, False))
     same(before, run(harness, "restart"))
     run(harness, "history")
@@ -101,22 +131,34 @@ def scenario(harness, content):
 def main():
     if not __debug__:
         raise RuntimeError("검사에는 assert가 필요합니다.")
-    normal, probe = Harness("quick"), Harness("quick")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--trial", action="store_true", help="단일 방 대신 실제 3개 방으로 검사")
+    content = "trial" if parser.parse_args().trial else "probe"
+    normal, extra = Harness("quick"), Harness("quick")
     try:
         first = scenario(normal, "normal")
         original = normal.owned_database_fingerprint()
-        second = scenario(probe, "probe")
-        check_copy(normal, probe, "crossed")
-        check_copy(probe, normal, "crossed")
+        second = scenario(extra, content)
+        if content == "trial":
+            reject_foreign(normal, extra)
+            reject_foreign(extra, normal)
+            assert first["world"] != second["world"]
+            for key in ("spawns", "facilities", "exits"):
+                assert first[key].items() <= second[key].items()
+            assert second["spawns"].keys() - first["spawns"].keys() == {
+                "trial_entry:guide", "trial_gallery:scavenger", "trial_gallery:scavenger_02", "trial_chamber:guard"}
+            assert second["facilities"].keys() - first["facilities"].keys() == {"trial_marker"}
+        check_copy(normal, extra, "crossed")
+        check_copy(extra, normal, "crossed")
         assert original == normal.owned_database_fingerprint()
         for key in ("actions", "bindings"):
             assert first[key] == second[key]
         same(first, run(normal, "restart"))
         print("T02 T06 T30 일반 → 시험 → 일반, 일반 DB 불변")
     finally:
-        for harness in (normal, probe):
+        for harness in (normal, extra):
             harness.stop()
-    for harness in (normal, probe):
+    for harness in (normal, extra):
         harness.discard()
 
 
