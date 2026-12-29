@@ -24,6 +24,12 @@ def render(caller, index, reference, binding, observed_at=None):
         return []
     if profile_snapshot(caller).get("combat_target"):
         return []
+    if config.get("effect") in ("quest_inspect", "maintenancelog", "supplycache", "generator",
+                                 "junglemarker", "watermarker", "signaldevice"):
+        from world.quest_inspection import offered
+
+        if not offered(caller, provider, profile_snapshot(caller), observed_at):
+            return []
     if reference.kind == "door":
         if provider is None or config["operation"] not in door_action_labels(caller, provider.pk, observed_at):
             return []

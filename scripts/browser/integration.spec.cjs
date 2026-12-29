@@ -44,6 +44,7 @@ test('TEST-E2E-02 실제 NPC 임무·수리·보고·출입증 재발급', async
   const prompts = a.prompts;
   const accept = a.page.getByRole('button', { name: /NPC 행동 실행:.*수락/ }).last();
   await accept.focus(); await accept.press('Enter');
+  await expect(accept).toBeDisabled();
   await expect.poll(() => a.prompts).toBeGreaterThan(prompts);
   expect(snapshot().players[a.name].profile.quests.radio_tower.started).toBe(true);
   await travel(a, 'office');

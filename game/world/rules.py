@@ -907,6 +907,12 @@ def _jungle(flag, state, bag):
     return QuestChange(flag=flag)
 
 
+def matches_quest_actor(data, role, target):
+    actor = next((key for _, key, kind, _ in data["steps"] if kind == role), None)
+    matches = REGISTRY.by_actor.get(actor, ())
+    return len(matches) == 1 and target == QuestTarget(actor, matches[0].room_id, matches[0].id)
+
+
 def quest_change(profile, identity, action, target, *, eligible=False, powered=False, owned=()):
     """Plan one action against validated content. Never apply or persist the result."""
     data = quests.QUESTS.get(identity)
@@ -917,9 +923,7 @@ def quest_change(profile, identity, action, target, *, eligible=False, powered=F
     state = profile["quests"][identity]
     if action in ("accept", "report", "kill"):
         role = "hostile" if action == "kill" else "npc"
-        actor = next((key for _, key, kind, _ in data["steps"] if kind == role), None)
-        matches = REGISTRY.by_actor.get(actor, ())
-        if len(matches) != 1 or target != QuestTarget(actor, matches[0].room_id, matches[0].id):
+        if not matches_quest_actor(data, role, target):
             return QuestChange("지정된 담당자 또는 처치 대상이 아닙니다.")
         if state["claimed"]:
             return QuestChange("이미 완료한 임무입니다.")

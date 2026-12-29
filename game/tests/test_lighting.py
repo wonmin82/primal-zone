@@ -4,7 +4,7 @@ from copy import deepcopy
 from random import Random
 from unittest.mock import Mock, patch
 
-from evennia import create_object, create_script
+from evennia import create_object, create_script, search_tag
 from evennia.utils.dbserialize import deserialize
 from typeclasses.explorers import Explorer
 from typeclasses.interactables import INTERACTABLES, Container, EmergencyLightCache, MaintenanceLog
@@ -42,6 +42,7 @@ class LightingTests(WorldCommandTest):
             self.enterContext(patch(module + ".time", return_value=100))
         self.enterContext(patch("world.lighting_service.time", return_value=100))
         self.rooms = self.world_rooms()
+        self.generator = search_tag("generator", category="primal_interactable")[0]
         self.script = create_script(WorldLifecycle, autostart=False)
         self.state = environment.new_environment(100, Random(3))
         self.state["clock"]["game_epoch"] = 22 * 3600
@@ -237,7 +238,7 @@ class LightingTests(WorldCommandTest):
         self.char1.location = self.char2.location = self.rooms["generator"]
         self.assertEqual(snapshot_for(self.char1.location, 100).ambient_light, "dim")
         self.char1.change(lambda p: (p["quests"]["radio_tower"].update(started=True, record_read=True), p["inventory"].update(generator_repair_part=3)))
-        restore_outpost_power(self.char1)
+        restore_outpost_power(self.char1, self.generator)
         self.assertTrue(self.char1.profile()["quests"]["radio_tower"]["generator_fixed"])
         self.assertFalse(self.char2.profile()["quests"]["radio_tower"]["generator_fixed"])
         self.assertEqual(snapshot_for(self.char1.location, 100).ambient_light, "bright")
@@ -247,22 +248,24 @@ class LightingTests(WorldCommandTest):
         self.assertEqual(deserialize(self.script.db.facilities), saved)
 
     def test_generator_failure_rolls_back_shared_power_and_personal_progress(self):
+        self.char1.location = self.generator.location
         self.char1.change(lambda p: (p["quests"]["radio_tower"].update(started=True, record_read=True), p["inventory"].update(generator_repair_part=3)))
         before = deepcopy(self.char1.profile())
         with self.assertRaises(RuntimeError), world_change():
-            restore_outpost_power(self.char1)
+            restore_outpost_power(self.char1, self.generator)
             raise RuntimeError("outer failure")
         self.assertEqual(self.char1.profile(), before)
         self.assertEqual(deserialize(self.script.db.facilities), new_facility_state())
 
     def test_existing_repaired_character_can_activate_new_facility_without_duplicate_reward(self):
+        self.char1.location = self.generator.location
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(generator_fixed=True))
         before = deepcopy(self.char1.profile())
-        restore_outpost_power(self.char1)
+        restore_outpost_power(self.char1, self.generator)
         self.assertTrue(self.script.db.facilities["states"]["outpost_power"])
         self.assertEqual(self.char1.profile(), before)
         with self.assertRaises(rules.RuleError):
-            restore_outpost_power(self.char1)
+            restore_outpost_power(self.char1, self.generator)
         self.assertEqual(self.char1.profile(), before)
 
     def test_dock_safe_lighting_and_normal_containers_visible_in_dark(self):
@@ -315,7 +318,7 @@ class LightingTests(WorldCommandTest):
         future = {"version": 2, "states": {"outpost_power": True}}
         self.script.db.facilities = future
         before = deepcopy(self.char1.profile())
-        for action in (lambda: light_for("office"), reconcile_facilities, lambda: restore_outpost_power(self.char1)):
+        for action in (lambda: light_for("office"), reconcile_facilities, lambda: restore_outpost_power(self.char1, self.generator)):
             with self.assertRaises(ValueError):
                 action()
             self.assertEqual(self.char1.profile(), before)
@@ -457,11 +460,11 @@ class LightingTests(WorldCommandTest):
             player.location = self.rooms["generator"]
             player.change(lambda p: (p["quests"]["radio_tower"].update(started=True, record_read=True), p["inventory"].update(generator_repair_part=3)))
         with patch.object(self.char2.sessions, "count", return_value=1), patch.object(self.char2, "msg") as msg:
-            restore_outpost_power(self.char1)
+            restore_outpost_power(self.char1, self.generator)
             self.assertTrue(any("시설 조명이 하나둘" in str(call.args[0]) for call in msg.call_args_list))
             self.char2.push_state.assert_called()
             msg.reset_mock()
-            restore_outpost_power(self.char2)
+            restore_outpost_power(self.char2, self.generator)
             self.assertFalse(any("시설 조명이 하나둘" in str(call.args[0]) for call in msg.call_args_list))
         for player in (self.char1, self.char2):
             self.assertEqual(player.profile()["inventory"].get("generator_repair_part", 0), 0)

@@ -182,6 +182,11 @@ class PersonalLocker(Container):
     description = "탐사자 개인의 물품을 보관한다. 같은 보관함을 사용해도 내용은 각자에게만 보인다."
 
 
+class QuestInspection(ActionObject):
+    action_provider_definition = "world.quest_inspect"
+    actions = ACTIONS["QuestInspection"]
+
+
 class MaintenanceLog(ActionObject):
     action_provider_definition = "world.maintenancelog"
     distant_visible = False

@@ -1,12 +1,20 @@
 """임무 단계의 형식과 실제 배치·선행 플래그를 독립적으로 대조한다."""
 
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 
 from world.content.interactables import ACTIONS
 from world.content.items import ITEMS
 from world.content.validation.quest_effects import investigation_errors, reward_errors
-from world.dialogue_intents import intents_for
+from world.dialogue_intents import (
+    GREETING,
+    MISSION,
+    intent_errors,
+    intents_for,
+    quest_intents,
+    recognize,
+)
 
 # 기존 서비스가 직접 읽거나 쓰는 저장 키와 실제 제공자만 고정한다.
 # 이후 임무의 진행 방식은 이 표로 제한하지 않는다.
@@ -137,6 +145,50 @@ def _gate_errors(zone, requirement, flags):
     return issues
 
 
+def _dialogue_errors(registry, assignments, quests, rooms):
+    for target, spawn_id in registry.npc_links.items():
+        actor = registry.actors[target]
+        dialogue = actor.profiles["dialogue"]
+        if intents_for(dialogue["role"]) is not MISSION:
+            continue
+        source = f"actors/{target}"
+        if any(not _text(dialogue[key]) for key in ("region_alias", "mission", "region") if key in dialogue):
+            yield f"{source}: 대사·별칭 형식 오류"
+            continue
+        # Reserve the full vocabulary before filtering unavailable topics.
+        alias = dialogue.get("region_alias")
+        if alias and recognize(MISSION, alias):
+            yield f"{source}: 지역 별칭 충돌: {alias}"
+        identity = assignments.get(target)
+        rewards = quests.get(identity, {}).get("rewards")
+        credential = rewards.get("credential") if isinstance(rewards, Mapping) else None
+        topics = quest_intents(dialogue, identity, credential) if identity else (GREETING,)
+        yield from intent_errors(target, topics)
+        keywords = {item.keyword for item in topics}
+        lines = [(f"{source}/{field}", dialogue.get(field)) for field in ("mission", "region")]
+        if identity:
+            if "region" not in dialogue:
+                lines.append((f"{source}/presentation/description", actor.presentation.description))
+            quest = quests[identity]
+            lines.append((f"quests/{identity}/name", quest.get("name")))
+            hints = quest.get("hints")
+            if isinstance(hints, (tuple, list)):
+                lines.extend((f"quests/{identity}/hints/{i}", hint) for i, hint in enumerate(hints))
+        for path, line in lines:
+            if not _text(line):
+                continue
+            for word in re.findall(r"〈([^〉]*)〉", line):
+                if word not in keywords:
+                    yield f"{path}: 미지원 대화 키워드 〈{word}〉"
+        zone = registry.spawns[spawn_id].room_id
+        hints = rooms[zone].get("hints", ())
+        if isinstance(hints, (list, tuple)):
+            for hint in hints:
+                if (isinstance(hint, Mapping) and hint.get("target") == target and "intent" in hint
+                        and hint["intent"] not in tuple(item.intent_id for item in topics)):
+                    yield f"{zone}: {target}의 미지원 임무 화제 {hint['intent']}"
+
+
 def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=None, items=ITEMS):
     issues, flags, requires = [], {}, {}
     spawns, targets = defaultdict(list), defaultdict(list)
@@ -151,6 +203,7 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                         spawns[enemy].append(zone)
 
     owners = {}
+    assignments = {}
     for identity in LEGACY_BINDINGS:
         if identity not in quests:
             issues.append(f"quests/{identity}: 기존 임무 누락")
@@ -188,7 +241,8 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                 issues.append(f"{source}: 처치 전에 조사 단계를 선언해야 합니다.")
             if role == "npc" and flag not in ("started", "claimed"):
                 issues.append(f"{source}: 중간 NPC 단계는 지원하지 않습니다.")
-            if role == "object" and (flag == "boss_defeated" or target == "supply_cache"):
+            if role == "object" and (flag == "boss_defeated" or target in (
+                    "supply_cache", "hq_admin_key_cabinet", "emergency_light_cache", "jungle_cache")):
                 issues.append(f"{source}: 조사 단계와 전용 대상 불일치")
             if role == "object" or flag == "started":
                 if target in owners:
@@ -220,12 +274,21 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                 intents = {intent.intent_id for intent in intents_for(kind)} if _text(kind) else set()
                 if not {"accept", "report"} <= intents:
                     issues.append(f"{source}: {target}의 수락·보고 역할이 없습니다.")
+                elif flag == "started":
+                    assignments[target] = identity
             elif identity not in LEGACY_BINDINGS and (
                     not isinstance(row.get("actions"), (tuple, list)) or "조사" not in row["actions"]
                     or not _text(row.get("typeclass")) or "조사" not in ACTIONS.get(row["typeclass"], ())):
                 issues.append(f"{source}: {target} 조사 행동 누락")
             elif not row.get("actions"):
                 issues.append(f"{source}: 조사 대상 {target}의 행동이 없습니다.")
+
+    if registry is not None:
+        issues.extend(_dialogue_errors(registry, assignments, quests, rooms))
+
+    for facility, row in interactables.items():
+        if isinstance(row, Mapping) and row.get("typeclass") == "QuestInspection" and facility not in owners:
+            issues.append(f"interactables/{facility}: 임무 조사 단계 연결 누락")
 
     for enemy_id, enemy in enemies.items():
         if isinstance(enemy, Mapping) and (enemy.get("boss") or "boss_quest" in enemy):

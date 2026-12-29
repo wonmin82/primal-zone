@@ -49,14 +49,22 @@ FIXED = MappingProxyType({
         ActorPresentation("탐사대를 지휘하는 책임자다. 낡은 지도와 무전기를 늘 곁에 두고 있다.",
                           "낡은 지도를 펼쳐 놓고 탐사대를 기다리고 있다.", detectability="conspicuous",
                           distant_visible=True),
-        aliases=("대장",), capabilities=("dialogue",), profiles={"dialogue": {"role": "Commander"}},
+        aliases=("대장",), capabilities=("dialogue",), profiles={"dialogue": {
+            "role": "Commander", "region_alias": "통신탑",
+            "mission": "정비기록을 확인하고 발전기를 복구한 뒤 능선 우두머리를 처치하게.",
+            "region": "초지·수송차·관리동·발전실·능선이 첫 탐사로네.",
+        }},
     ),
     "pathfinder": ActorDefinition(
         "pathfinder", "선발대 길잡이", Classification.HUMAN,
         ActorPresentation("밀림에서 돌아온 선발대 길잡이다. 두 갈래 탐사로의 표식을 찾고 있다.",
                           "젖은 지도 위에 선발대의 이동 경로를 표시하고 있다.", detectability="conspicuous",
                           distant_visible=True),
-        aliases=("길잡이",), capabilities=("dialogue",), profiles={"dialogue": {"role": "Pathfinder"}},
+        aliases=("길잡이",), capabilities=("dialogue",), profiles={"dialogue": {
+            "role": "Pathfinder", "region_alias": "밀림",
+            "mission": "관측소와 수몰 도로의 표식을 확인하고 신호 장치를 가동한 뒤 포식자를 처치해 주세요.",
+            "region": "관측소와 수몰 도로에서 좌표를 맞춰 거목 군락을 지나 연구구역으로 가세요.",
+        }},
     ),
 })
 
@@ -85,7 +93,10 @@ CAPABILITIES = MappingProxyType({
     )),
     "medical": CapabilityDescriptor("medical", binding_ids=("medical.treat.binding",)),
     "dialogue": CapabilityDescriptor(
-        "dialogue", ("dialogue",), (("dialogue", (ArgumentDefinition("role"),)),),
+        "dialogue", ("dialogue",), (("dialogue", (
+            ArgumentDefinition("role"), ArgumentDefinition("mission", required=False),
+            ArgumentDefinition("region", required=False), ArgumentDefinition("region_alias", required=False),
+        )),),
     ),
     "combat": CapabilityDescriptor(
         "combat", ("combat",), (("combat", (

@@ -135,27 +135,35 @@ def shop(shop_id, seller):
 def quest(profile):
     from typeclasses.interactables import content_name
 
+    from world.actors.content import ACTORS
     from world.content import ENEMIES
-    from world.quests import QUESTS, next_step
+    from world.quests import QUESTS, progress
 
     lines = []
     for identity, data in QUESTS.items():
-        if not data.get("visible_from_start") and not profile["quests"][identity]["started"]:
+        view = progress(profile, identity)
+        if not view.listed:
             continue
         steps = data["steps"]
-        current = next_step(profile, identity)
         done = sum(bool(profile["quests"][identity][flag]) for flag, *_ in steps)
-        lines.append(f"{data['name']} · {done}/{len(steps)}")
-        if done == len(steps):
+        if view.status == "completed":
+            total = f" · {done}/{len(steps)}" if done == len(steps) else ""
+            lines.append(f"{data['name']} · 완료{total}")
             continue
+        if view.status == "reportable":
+            lines.append(f"{data['name']} · 보고 가능")
+        else:
+            lines.append(f"{data['name']} · {done}/{len(steps)}")
         for index, (flag, target, role, suffix) in enumerate(steps):
+            if view.status == "reportable" and index != view.step:
+                continue
             mark, mark_role = (
-                ("+", "success") if profile["quests"][identity][flag]
-                else (">", "command") if index == current else ("-", "muted")
+                (">", "command") if index == view.step
+                else ("+", "success") if profile["quests"][identity][flag] else ("-", "muted")
             )
             name = (
                 ft.token("hostile", ENEMIES[target]["name"])
-                if role == "hostile" else content_name(target)
+                if role == "hostile" else ft.token("npc", ACTORS[target].name) if role == "npc" else content_name(target)
             )
             lines.append(ft.text(ft.token(mark_role, mark), " ", name, suffix))
     return ft.compact("임무", *lines)

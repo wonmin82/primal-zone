@@ -34,17 +34,25 @@ def bind(character, profile):
 
 
 def grant(character, identity, quantity=1, *, location="inventory"):
-    if ITEMS[identity].get("firearm_family"):
+    definition = ITEMS[identity]
+    if definition.get("firearm_family"):
         from world.firearm_service import create_firearm
 
         return [create_firearm(identity, owner_object=character, location_kind=location, mode="full_standard") for _ in range(quantity)]
     created = []
-    for amount in ([quantity] if ITEMS[identity]["stackable"] else [1] * quantity):
+    for amount in ([quantity] if definition["stackable"] else [1] * quantity):
         row = api.create_item(identity, quantity=amount, location_kind=location, owner_object=character)
-        destinations = list(api.items_in_location(location, owner_object=character))
-        destination = next((other for other in destinations if ITEMS[identity]["stackable"] and other.pk != row.pk and api.same_merge_context(row, other)), None)
-        if destination:
-            row = api.merge_stack(row, destination)
+        if definition["stackable"]:
+            maximum = definition["max_stack"]
+            candidates = api.items_in_location(location, owner_object=character).filter(
+                definition_id=identity,
+            ).exclude(pk=row.pk)
+            for other in candidates:
+                if maximum is not None and other.quantity + row.quantity > maximum:
+                    continue
+                if api.same_merge_context(row, other):
+                    row = api.merge_stack(row, other)
+                    break
         created.append(row)
     return created
 

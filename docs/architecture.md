@@ -350,7 +350,7 @@ Enemy가 HP/max HP, alive/respawning 상태, respawn_at, claim, claim_last_activ
 
 처치 시 실제 피해 기여가 있고, 같은 방에서 접속한 채 교전 중이며, 최근 15초 내 행동한 탐사자만 적격이다. 일행에 있다는 이유로 원격·AFK·미참여 멤버에게 지급하지 않는다. 도망 후 재참여하면 이전 기여는 이어받지 않는다.
 
-경험치·보급칩은 적격 그룹의 피해 합계 비중으로 나누고, 일행 안에서는 적격 멤버끼리 균등 분배한다. 일반 적은 점유 그룹만 존재하므로 그 그룹이 전체 풀을 받는다. 각 단계에서 최대 나머지법으로 정수 총량을 보존하며, 같은 나머지는 그룹 키/캐릭터 ID 오름차순으로 결정한다. 보스 처치 플래그도 적격 탐사자 각각에게만 적용한다. 막타와 회수 명령자는 보상 자격을 독점하지 않는다.
+경험치·보급칩은 적격 그룹의 피해 합계 비중으로 나누고, 일행 안에서는 적격 멤버끼리 균등 분배한다. 일반 적은 점유 그룹만 존재하므로 그 그룹이 전체 풀을 받는다. 각 단계에서 최대 나머지법으로 정수 총량을 보존하며, 같은 나머지는 그룹 키/캐릭터 ID 오름차순으로 결정한다. 사망을 확정해 `respawning`으로 바꾸기 직전에 관리 태그·Actor 정의·Spawn·선언 방을 대조한다. 전투 적격자 중 해당 임무를 이미 수락했고 완료·처치 기록이 없는 본인만 처치를 기록한다. 배분 XP가 0이어도 자격은 같다. 신규 목표는 본인의 필수 조사를 확인한다. 기존 두 보스에는 개인 수리·개문 조건을 더하지 않는다. 수락 이전 전투를 소급하거나 이미 저장된 기록을 지우지 않는다. 막타와 회수 명령자는 보상 자격을 독점하지 않는다.
 
 ## 시체·아이템 배정·바닥 전리품
 
@@ -374,7 +374,7 @@ Production 기본값은 world/timing.py, 실행 설정의 해석·사용은 worl
 
 ## 기존 데이터와 운영 범위
 
-현재 profile version은 13이며 `rules.migrate_profile()`은 과거 성장·임무·discovery·명령 설정을 사본에서 정규화하는 pure helper다. v10의 성장 정규화와 v11의 안전한 줄임말 문자열 이전을 유지한다. ItemEntity로 아이템을 생성하거나 world source를 전환하는 함수가 아니다. XP/HP/credits/quest와 성장 호환은 [성장 설계](progression.md)를 따르고, legacy item 필드는 별도 archive로 보존한다.
+현재 profile version은 14이며 `rules.migrate_profile()`은 과거 성장·임무·discovery·명령 설정을 사본에서 정규화하는 pure helper다. v10의 성장 정규화와 v11의 안전한 줄임말 문자열 이전을 유지한다. ItemEntity로 아이템을 생성하거나 world source를 전환하는 함수가 아니다. XP/HP/credits/quest와 성장 호환은 [성장 설계](progression.md)를 따르고, legacy item 필드는 별도 archive로 보존한다.
 
 구형 개인 교전의 적 HP는 공유 Enemy로 이관하지 않는다. 성장·장비·소지품·임무 기록의 보존과 개인 전투 상태의 호환은 profile 정규화와 명시적 아이템 migration의 경계를 구분해 처리한다.
 
@@ -467,7 +467,11 @@ native equipment row가 없으면 빈 슬롯이며 active_weapon은 None일 수 
 
 첫 지역 `dock`~`ridge`의 Room ID와 `zone:enemy` spawn ID를 보존한다. 최종 아이템 stable ID와 legacy source mapping은 [item-migration](item-migration.md)에 정의한다. `ridge` 북쪽에 밀림 입구를 연결했다. Spawn을 다른 Room으로 옮길 때는 새 Room의 `spawn_ids[enemy_id]`에 이전 stable tag를 명시하면 동일한 Enemy 객체와 HP를 유지한다. Room의 `requires`는 도착 시 필요한 임무 ID·진행 필드·거절 문구를 선언한다. `Explorer.at_pre_move()`는 이 데이터만 해석하며 지역 이름을 하드코딩하지 않는다. 통신탑은 발전기 복구, 밀림 입구는 첫 임무 보고, 연구구역 외곽은 밀림의 두 표식·신호전지를 확인한 신호 장치 가동을 요구한다. `exits`는 기존 `방향 → Room ID` 형태를 유지해 방향도·웹 버튼·서버 이동이 같은 정의를 읽는다.
 
-`world/quests.py`의 임무별 단계는 `flag/대상/의미 역할/설명`과 안내문으로 구성된다. 선행 임무 조건 `requires`와 시작 전 표시 여부 `visible_from_start`도 임무 정의가 소유하며, 안내 선택과 임무 화면은 이 정의를 순서대로 읽는다. profile은 `quests[quest_id][flag]`와 개인 일회 발견용 `discoveries[id]`를 저장한다. 조회 화면은 완료 임무를 한 줄로 압축하고 진행 임무의 완료·현재·대기 단계를 보여준다. 웹 `pz_state`는 현재 안내 외에 Region ID/이름을 전달한다. 실제 임무 행동은 `ActionObject` subclass와 순수 `rules` 함수가 처리하므로 임무 DSL이나 새 parser는 없다.
+`world/quests.py`의 임무별 단계는 `flag/대상/의미 역할/설명`과 안내문으로 구성된다. 선행 임무 조건 `requires`와 시작 전 표시 여부 `visible_from_start`도 임무 정의가 소유하며, 안내 선택과 임무 화면은 이 정의를 순서대로 읽는다. profile은 `quests[quest_id][flag]`와 개인 일회 발견용 `discoveries[id]`를 저장한다. 조회 화면은 완료 임무를 한 줄로 압축하고 진행 임무의 완료·현재·대기 단계를 보여준다. 웹 `pz_state`는 현재 안내 외에 Region ID/이름을 전달한다. 완료와 보고 가능 상태를 진행 중인 목표보다 우선한다. 밀림에서 전지를 잃으면 개문 전 수위 표식 재조사를 안내한다. 과거 처치 기록으로 보고를 마친 뒤에도 표식 확인·전지 재확보·개문이 가능하다.
+
+명령과 웹은 같은 Gateway를 거친다. 담당 NPC는 정의로 임무와 대사를 찾고 지정 Spawn의 관리 실물과 현재 위치를 검증한다. 동명 비관리 NPC는 인사만 가능하다. 선택 토큰은 캐릭터·세션·실물·화제에 귀속된다. 공통 조사는 `game.inspect`의 `world.quest_inspect` 바인딩에서 관리 시설과 장소·감지·접근을 확인한다. 전력 복원과 전지 보충은 기존 고유 효과로 남는다.
+
+`credential_service`는 하나의 `world_change()` 안에서 캐릭터와 소유 실물을 잠그고 대상을 다시 확인한다. `rules.quest_change()`가 임무 ID와 요청 행동으로 결정한 변경만 적용한다. 일반 물품은 `persist_calculation()`의 수량 차이로, 고유 장비·출입증은 창고를 포함한 소유 범위에 없을 때만 실물로 지급한다. 저장 실패 시 캐시까지 복원한다. 완료 대사는 커밋 뒤 공개하고 실제 지급 내역은 본인에게만 보낸다. 전송 실패나 중복 보고로 다시 지급하지 않는다. 무료 재발급은 기존 두 임무의 완료 이력과 해당 출입증 부재를 확인한다.
 
 `build_world()`는 Room 이름·설명, Exit 방향·별칭·목적지, 상호작용 객체 이름·별칭·위치, Enemy 이름·ID·최대 HP와 유휴 spawn 위치처럼 정적 정의가 소유하는 값을 동기화한다. 이전 정의 기준 alive·full·idle(교전자 없음)이면 새 max HP 기준 full로 맞춘다. damaged idle/교전 중이면 current HP를 유지하고 새 max 이하로 clamp하며 Boss encounter scaling 참가자 상태를 보존한다. Enemy의 교전 중 위치, state, respawn_at, claim, combatants, contribution, threat, round·timer·last_activity와 시체·바닥 전리품, 일행, 플레이어 profile·소지품·임무는 런타임이 소유하므로 초기화하지 않는다. 삭제된 관리 Exit/Interactable/spawn은 `stale_definitions()`로 보고하지만 자동 삭제하지 않는다. 실제 운영 DB에서 제거가 필요하면 상태와 참조를 확인한 뒤 별도 작업으로 정리한다. Region 3 추가 시 지역 정의, 필요하다면 작은 행동 subclass, 임무 정의 및 순수 규칙 함수를 더하고 무결성 검사를 통과시킨다.
 

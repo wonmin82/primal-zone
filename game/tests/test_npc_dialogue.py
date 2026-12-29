@@ -336,9 +336,9 @@ class NPCDialogueTests(NativeItemTest):
             with self.assertRaises(rules.RuleError):
                 invoke(self.char1, self.session1, message=body)
             self.assertEqual(self.messages(self.char1), [])
-        invoke(self.char1, self.session1, message="윤대장 2에게 임무")
+        invoke(self.char1, self.session1, message="윤대장 2에게 안녕")
         self.assertEqual(dialogue.current_context(self.char1)["npc_id"], other.id)
-        self.assertTrue(any("'윤대장 2에게 수락" in str(value) for value in self.messages(self.char1)))
+        self.assertFalse(any("수락" in str(value) for value in self.messages(self.char1)))
         self.npc.location = other.location = self.rooms["grass"]
         self.char1.msg.reset_mock()
         invoke(self.char1, self.session1, message="윤대장에게 임무")
@@ -425,6 +425,8 @@ class NPCDialogueTests(NativeItemTest):
                        if dialogue.type_name(obj) == "Pathfinder"), "deep_jungle"))
         for npc, quest_id in cases:
             self.char1.location = self.char2.location = npc.location
+            if quest_id == "deep_jungle":
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=True))
             self.char1.change(lambda p: p["quests"][quest_id].update(started=True))
             intent = next(item for item in intents_for(dialogue.type_name(npc)) if item.intent_id == "progress")
             expected = dialogue.response(self.char1, npc, intent)
@@ -647,6 +649,12 @@ class NPCDialogueTests(NativeItemTest):
             self.assertEqual(len(self.messages(self.char1)), 1)
 
     def test_stale_action_tokens_cannot_report_twice_before_commit(self):
+        self.assertEqual(self.check_report_order(0), 1)
+
+    def test_two_valid_tokens_reverse_order(self):
+        self.assertEqual(self.check_report_order(1), 1)
+
+    def check_report_order(self, first):
         self.char1.change(lambda p: p["quests"]["radio_tower"].update(started=True, generator_fixed=True, boss_defeated=True))
         intent = next(item for item in intents_for("Commander") if item.intent_id == "report")
         sessions = [self.session_for(self.char1), self.session_for(self.char1)]
@@ -657,14 +665,24 @@ class NPCDialogueTests(NativeItemTest):
             with world_change(), self.assertRaisesRegex(rules.RuleError, "트랜잭션 밖"):
                 invoke(self.char1, sessions[0], token=tokens[0])
             self.assertFalse(any("탐사를 마쳤" in str(value) for value in self.messages(self.char2)))
-            invoke(self.char1, sessions[0], token=tokens[0])
+            self.assertNotEqual(*tokens)
+            for token, session in zip(tokens, sessions):
+                self.assertEqual(dialogue.resolve_keyword(self.char1, token, session), (self.npc, intent))
             with self.assertRaises(rules.RuleError):
-                invoke(self.char1, sessions[1], token=tokens[1])
+                invoke(self.char1, sessions[1 - first], token=tokens[first])
+            invoke(self.char1, sessions[first], token=tokens[first])
+            settled = self.atomic_state()
+            for token, session in zip(tokens, sessions):
+                with self.assertRaises(rules.RuleError):
+                    invoke(self.char1, session, token=token)
+            self.assertEqual(self.atomic_state(), settled)
+            self.assertEqual({row.definition_id: row.quantity for row in api.items_owned_by(self.char1)},
+                             {"bandage": 3, "ridge_predator_mark": 1, "outpost_supply_pass": 1})
         after = self.char1.profile_snapshot()
         self.assertEqual(after["xp"] - before["xp"], 100)
         self.assertEqual(after["credits"] - before["credits"], 100)
-        self.assertEqual(sum("탐사를 마쳤" in str(value) for value in self.messages(self.char2)), 1)
         self.assertFalse(any("경험치" in str(value) for value in self.messages(self.char2)))
+        return sum("탐사를 마쳤" in str(value) for value in self.messages(self.char2))
 
     def test_selection_tokens_bound_and_single_use(self):
         intent = next(item for item in intents_for("Commander") if item.intent_id == "accept")
@@ -705,7 +723,7 @@ class NPCDialogueTests(NativeItemTest):
             self.assertNotIn("대화", getattr(npc, "actions", ()))
             self.assertNotIn("말", getattr(npc, "actions", ()))
             self.assertIn("말 걸기", str(npc.return_appearance(self.char1)))
-            for intent in intents_for(row["typeclass"]):
+            for intent in dialogue.declared_intents(npc):
                 if not intent.mutates_state:
                     before = deepcopy(self.atomic_state())
                     dialogue.execute(self.char1, npc, intent)
@@ -738,7 +756,12 @@ class NPCDialogueTests(NativeItemTest):
         before = deepcopy(self.atomic_state())
         with patch.object(self.char1.sessions, "all", return_value=[session]):
             pz_dialogue(session, token)
+            self.assertEqual(len(self.npc_messages(self.char1)), 1)
+            self.assertNotIn(token, dialogue.token_store(self.char1))
+            self.char1.msg.reset_mock()
             pz_dialogue(session, token)
+            self.assertEqual(self.npc_messages(self.char1), [])
+            self.assertTrue(any(getattr(value, "kind", None) == "error" for value in self.messages(self.char1)))
             self.assertEqual(before, self.atomic_state())
             session.account = Mock()
             self.char1.msg.reset_mock()
@@ -751,3 +774,90 @@ class NPCDialogueTests(NativeItemTest):
         self.char1.move_to(self.rooms["dock"], quiet=True)
         self.assertIsNone(dialogue.current_context(self.char1))
         self.assertFalse(self.char1.ndb.npc_dialogue_tokens)
+
+    def test_cloned_and_displaced_issuer_rejects_each_action_and_old_tokens(self):
+        from world.observation import context_for
+        from world.room_hints import render
+
+        clone = self.another_commander()
+        clone.db.spawn_id = self.npc.spawn_id
+        for word in ("수락", "보고", "재발급"):
+            if word == "보고":
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(
+                    generator_fixed=True, boss_defeated=True))
+            if word == "재발급":
+                row = api.items_owned_by(self.char1).get(definition_id="outpost_supply_pass")
+                api.delete_item(row, operation="burn")
+            before = self.atomic_state()
+            action = next(item for item in dialogue.available_intents(self.char1, self.npc) if item.keyword == word)
+            token = dialogue.issue_token(self.char1, self.npc, action, session=self.session1)
+            self.assertEqual([i.keyword for i in dialogue.available_intents(self.char1, clone)], ["안녕"])
+            self.assertIsNone(dialogue.issue_token(self.char1, clone, action, session=self.session1))
+            with self.assertRaises(rules.RuleError):
+                invoke(self.char1, self.session1, message=f"윤대장 2에게 {word}")
+            clone.tags.add(self.npc.spawn_id, category="primal_actor_spawn")
+            self.assertNotIn("윤대장", render(context_for(self.char1)))
+            for npc in (self.npc, clone):
+                with self.assertRaises(rules.RuleError):
+                    dialogue.execute(self.char1, npc, action)
+            with self.assertRaises(rules.RuleError):
+                invoke(self.char1, self.session1, token=token)
+            clone.tags.remove(self.npc.spawn_id, category="primal_actor_spawn")
+            self.npc.location = self.char1.location = self.rooms["grass"]
+            with self.assertRaises(rules.RuleError):
+                invoke(self.char1, self.session1, message=f"윤대장에게 {word}")
+            with self.assertRaises(rules.RuleError):
+                invoke(self.char1, self.session1, token=token)
+            self.npc.location = self.char1.location = self.rooms["dock"]
+            self.assertEqual(self.atomic_state(), before)
+            invoke(self.char1, self.session1, token=token)
+            with self.assertRaises(rules.RuleError):
+                invoke(self.char1, self.session1, token=token)
+        self.assertTrue(self.char1.profile_snapshot()["quests"]["radio_tower"]["claimed"])
+        self.assertEqual(api.items_owned_by(self.char1).filter(definition_id="outpost_supply_pass").count(), 1)
+
+    def test_two_characters_report_independently_and_reconnect_without_replay(self):
+        for player in (self.char1, self.char2):
+            player.change(lambda p: p["quests"]["radio_tower"].update(
+                started=True, generator_fixed=True, boss_defeated=True))
+        for player, session in ((self.char1, self.session1), (self.char2, self.session2)):
+            before = player.profile_snapshot()
+            invoke(player, session, message="윤대장에게 보고하겠습니다")
+            player.at_post_unpuppet()
+            player.attributes.reset_cache()
+            after = player.profile_snapshot()
+            self.assertTrue(after["quests"]["radio_tower"]["claimed"])
+            self.assertEqual((after["xp"] - before["xp"], after["credits"] - before["credits"]), (100, 100))
+            self.assertEqual(after["inventory"]["bandage"], 3)
+            with self.assertRaises(rules.RuleError):
+                invoke(player, session, message="윤대장에게 보고")
+            self.assertEqual(player.profile_snapshot(), after)
+        for player in (self.char1, self.char2):
+            self.assertEqual(sum("받은 보상" in str(line) for line in self.messages(player)), 1)
+
+    def test_historical_jungle_record_prioritizes_report_then_completion(self):
+        from world import presentation, quests
+
+        self.char1.location = self.rooms["jungle_edge"]
+        self.char1.change(lambda p: p["quests"]["radio_tower"].update(started=True, claimed=True))
+        self.char1.change(lambda p: p["quests"]["deep_jungle"].update(boss_defeated=True))
+        profile = self.char1.profile_snapshot()
+        self.assertIn("밀림 입구", quests.current_hint(profile))
+        self.assertNotIn("깊은 밀림 조사", presentation.quest(profile))
+        invoke(self.char1, self.session1, message="선발대 길잡이에게 수락하겠습니다")
+        for action, expected in (("진행", "보고"), ("보고", "마쳤습니다")):
+            self.char1.msg.reset_mock()
+            invoke(self.char1, self.session1, message=f"선발대 길잡이에게 {action}")
+            profile = self.char1.profile_snapshot()
+            hint = quests.current_hint(profile)
+            self.assertIn(expected, hint)
+            self.assertFalse(profile["quests"]["deep_jungle"]["gate_open"])
+            listing = presentation.quest(profile)
+            self.assertIn("보고 가능" if action == "진행" else "깊은 밀림 조사 · 완료", listing)
+            self.assertNotIn("표식", listing)
+            self.char1.msg.reset_mock()
+            invoke(self.char1, self.session1, message="선발대 길잡이에게 진행")
+            answer = str(self.npc_messages(self.char1, next(
+                obj for obj in self.char1.location.contents if dialogue.type_name(obj) == "Pathfinder"))[0])
+            self.assertIn(hint, answer)
+            self.assertEqual("〈보고〉" in answer, action == "진행")

@@ -31,14 +31,15 @@ def render(context, *, objects=None, snapshot=None, action_rows=None):
             continue
         identity = hint["target"]
         if "intent" in hint:
-            from world.dialogue_intents import intents_for
-            from world.npc_dialogue import dialogue_target_text, supports, type_name
+            from world.actors.spawn import managed_spawn
+            from world.npc_dialogue import available_intents, dialogue_target_text, supports
 
             dialogue_pool = [obj for obj in objects if supports(obj)]
             for obj in dialogue_pool:
-                if not _matches(obj, identity):
+                spawn = managed_spawn(obj, identity)
+                if not spawn or spawn.id != NPC_LINKS.get(identity) or spawn.room_id != room.db.zone_id:
                     continue
-                intent = next((item for item in intents_for(type_name(obj))
+                intent = next((item for item in available_intents(context.viewer, obj)
                                if item.intent_id == hint["intent"]), None)
                 if intent and (target := dialogue_target_text(context.viewer, obj, pool=dialogue_pool,
                                                              records=snapshot.records)):

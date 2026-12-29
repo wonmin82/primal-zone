@@ -43,6 +43,7 @@ class Client:
         self.prompts = asyncio.Queue()
         self.error = None
         self.closing = False
+        self.drop_frame = None
         self.received = []
         self.semantic_logs = []
         self.connected = asyncio.Event()
@@ -67,6 +68,9 @@ class Client:
         try:
             async for raw in self.socket:
                 kind, args, _ = json.loads(raw)
+                # Drop selected frames before updating client state, logs or prompts.
+                if self.drop_frame and await self.drop_frame(kind, args):
+                    continue
                 self.received = (self.received + [kind])[-10:]
                 async with self.changed:
                     if kind == "pz_auth" and not args[0]["ok"]:
@@ -119,6 +123,9 @@ class Client:
         while not self.messages.empty():
             self.messages.get_nowait()
         await self.send("text", [command])
+        await self.wait_message(expected, command)
+
+    async def wait_message(self, expected, command="pz_dialogue"):
         observed = []
         try:
             async with asyncio.timeout(STATE_TIMEOUT):

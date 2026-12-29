@@ -620,6 +620,11 @@
       if (connection === socket) byId("auth-error").textContent = "서버에 연결할 수 없습니다. 서버 실행 상태를 확인하세요.";
     });
   }
+  function selectDialogue(button) {
+    if (playing && !button.disabled && send("pz_dialogue", [button.dataset.dialogueSelection])) {
+      button.disabled = true;
+    }
+  }
   document.addEventListener("click", (event) => {
     const action = event.target.closest("[data-action-invocation]");
     if (action) {
@@ -628,7 +633,7 @@
     }
     const selection = event.target.closest("[data-dialogue-selection]");
     if (selection?.dataset.dialogueSelection) {
-      if (playing) send("pz_dialogue", [selection.dataset.dialogueSelection]);
+      selectDialogue(selection);
       return;
     }
     const target = event.target.closest("[data-command]");
@@ -639,7 +644,7 @@
     const selection = event.target.closest("[data-dialogue-selection]");
     if (!selection?.dataset.dialogueSelection) return;
     event.preventDefault(); // 기본 button click과 중복 요청을 생성하지 않는다.
-    if (playing) send("pz_dialogue", [selection.dataset.dialogueSelection]);
+    selectDialogue(selection);
   });
   byId("auth-form").addEventListener("submit", (event) => {
     event.preventDefault();

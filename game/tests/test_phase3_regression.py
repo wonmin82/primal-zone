@@ -571,8 +571,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         npcs = [create_actor("commander", self.char1.location) for _ in range(2)]
         for npc in npcs:
             npc.tags.add("commander", category="primal_actor_spawn")
-        self.assertEqual(render(context_for(self.char1, observed_at=100)),
-                         "'윤대장 1에게 안녕 · '윤대장 2에게 안녕")
+        self.assertEqual(render(context_for(self.char1, observed_at=100)), "")
         normal_hint = selector_hint(npcs, "npc", room_snapshot(self.char1, 100).labels)
         self.assertEqual(normal_hint.segments[-1],
                          {"role": "text", "text": "를 확인할 수 있다."})
@@ -592,7 +591,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertNotIn("None", hint)
         self.assertIn("선택", hint)
         self.assertIn("윤대장 2에게", discovery(npcs[1], self.char1))
-        self.assertEqual(render(context_for(self.char1, observed_at=100)), "'윤대장 2에게 안녕")
+        self.assertEqual(render(context_for(self.char1, observed_at=100)), "")
         rows = multiplayer_state(self.char1, now=100)["interactables"]
         self.assertEqual([row["label"] for row in rows], ["윤대장 2"])
         self.assertNotIn("None", str(rows))
@@ -606,12 +605,12 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertEqual(list(NumberScope.objects.order_by("pk").values()), scopes)
 
     def test_missing_facility_number_is_not_a_typed_provider_or_stale_web_replacement(self):
-        from typeclasses.interactables import Container, SupplyCache
+        from typeclasses.interactables import Container, EmergencyLightCache
         from world import interactable_services
         from world.actions.gateway import ResultStatus, execute, from_web
         from world.actions.presentation import action_controls, reference_json
 
-        boxes = [create_object(SupplyCache, key="회귀 보급함", location=self.char1.location) for _ in range(2)]
+        boxes = [create_object(EmergencyLightCache, key="회귀 보급함", location=self.char1.location) for _ in range(2)]
         references = [descriptor(obj).reference for obj in boxes]
         self.assertEqual([number_for(ref) for ref in references], [1, 2])
         container = create_object(Container, key="회귀 보관상자", location=self.char1.location)
@@ -632,7 +631,7 @@ class Phase3EnemySelectionTests(NativeItemTest):
         self.assertNotIn([reference_json(references[0])], [row["action"]["roles"]["provider"] for row in rows])
         live = next(row["action"] for row in rows
                     if row["action"]["roles"]["provider"] == [reference_json(references[1])])
-        with patch("world.interactable_services.supplycache", wraps=interactable_services.supplycache) as effect:
+        with patch("world.interactable_services.emergencylightcache", wraps=interactable_services.emergencylightcache) as effect:
             result = execute(self.char1, self.session, from_web({**old, "request_id": "missing-provider"}, index), index)
             self.assertEqual(result.status, ResultStatus.REFUSED)
             effect.assert_not_called()

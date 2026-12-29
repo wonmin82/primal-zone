@@ -13,15 +13,8 @@ def progress_defaults():
 
 
 def next_step(profile, identity):
-    state = profile["quests"][identity]
-    return next(
-        (
-            index
-            for index, (flag, *_rest) in enumerate(QUESTS[identity]["steps"])
-            if not state[flag]
-        ),
-        len(QUESTS[identity]["steps"]),
-    )
+    view = progress(profile, identity)
+    return len(QUESTS[identity]["steps"]) if view.status == "completed" else view.step
 
 
 def available(profile, identity):
@@ -30,11 +23,7 @@ def available(profile, identity):
 
 
 def current_hint(profile):
-    for identity, data in QUESTS.items():
-        if available(profile, identity) and not profile["quests"][identity]["claimed"]:
-            return data["hints"][next_step(profile, identity)]
-    last = next(reversed(QUESTS))
-    return QUESTS[last]["hints"][-1]
+    return guidance(profile)
 
 
 @dataclass(frozen=True)
