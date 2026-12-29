@@ -5,9 +5,11 @@ from math import isfinite
 from numbers import Real
 
 from world.dialogue_intents import intent_errors, intents_for
+from world.firearms import STANDARD_MAGAZINES
 from world.progression import ATTRIBUTES, SKILLS
 
 from ..headquarters import ROOF_ROOMS
+from ..interactables import ACTIONS
 from .policies import REQUIRED_SHOPS
 
 
@@ -100,6 +102,9 @@ def service_errors(interactables, rooms, shops):
         if not _text(kind):
             issues.append(f"{path}.typeclass: 역할 누락으로 대화 검사 생략")
             continue
+        if kind not in ACTIONS:
+            issues.append(f"{path}.typeclass: 미등록 시설 역할 {kind}, 행동·대화 검사 생략")
+            continue
         issues.extend(intent_errors(kind))
         if kind == "Shopkeeper" and (not _text(row.get("shop_id")) or row["shop_id"] not in shops):
             issues.append(f"{path}: 상점 catalog가 없습니다.")
@@ -159,6 +164,16 @@ def _alias_shape(path, aliases):
             yield f"{path}.aliases[{index}]: {reason} 별칭 비교 생략"
 
 
+def firearm_error(identity, data):
+    family = data.get("firearm_family")
+    weapon = data.get("weapon_type") == "firearm"
+    if "firearm_family" not in data and not weapon:
+        return None
+    if not _text(family) or family not in STANDARD_MAGAZINES or not weapon:
+        return f"ITEMS[{identity}].firearm_family: 총기 종류 오류 {family!r}, 패키지 가격 검사 생략"
+    return None
+
+
 def item_field_errors(items):
     def positive(value):
         return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
@@ -166,6 +181,8 @@ def item_field_errors(items):
     for key, data in items.items():
         if not isinstance(data, Mapping):
             continue
+        if issue := firearm_error(key, data):
+            yield issue
         path = f"ITEMS[{key}]"
         if not _text(data.get("name")):
             yield f"{path}.name: 필수 이름 누락 또는 형식 오류"

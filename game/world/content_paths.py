@@ -87,12 +87,19 @@ def actions():
                 yield quest, verb, rules.QuestTarget(key, spawn.room_id, spawn.id)
 
 
+def region_guards():
+    # The original jungle policy must survive simultaneous edits to both declarations.
+    for region in DECLARATIONS:
+        expected = (TOWER, "claimed") if region.id == JUNGLE else region.protected_by
+        if expected:
+            yield region, expected
+
+
 def protections():
     required = defaultdict(list)
-    for region in DECLARATIONS:
-        if region.protected_by:
-            for zone in region.rooms:
-                required[zone].append((*region.protected_by, f"{region.id} 지역"))
+    for region, expected in region_guards():
+        for zone in region.rooms:
+            required[zone].append((*expected, f"{region.id} 지역"))
     for zone in ("jungle_gate", "jungle_nest"):
         required[zone].append((JUNGLE, "gate_open", "보호 장소"))
     required["ridge"].append((TOWER, "generator_fixed", "보호 장소"))
@@ -223,12 +230,13 @@ class Graph:
 
     def verify_world(self):
         reached = {s.room for s in self.parents}
-        for region in DECLARATIONS:
-            if region.protected_by:
-                quest, flag = region.protected_by
-                gate = REGISTRY.regions[region.id].get("requires", {})
-                if gate.get("quest") != quest or flag not in (gate.get("flag"), *gate.get("also", ())):
-                    self.issues[region.id] = f"{region.source}[{region.id}].requires: 보호 조건 {quest}.{flag} 누락"
+        for region, (quest, flag) in region_guards():
+            gate = REGISTRY.regions[region.id].get("requires", {})
+            if gate.get("quest") != quest or flag not in (gate.get("flag"), *gate.get("also", ())):
+                self.issues[region.id] = f"{region.source}[{region.id}].requires: 보호 조건 {quest}.{flag} 누락"
+            if region.protected_by != (quest, flag):
+                self.issues[f"{region.id}.protected_by"] = (
+                    f"{region.source}[{region.id}].protected_by: 기존 보호 기준 {quest}.{flag} 필요")
         for room in sorted(set(ROOMS) - reached - set(CLOSED)):
             self.issues[room] = f"{REGISTRY.sources['room', room]} 미도달"
             for state, reasons in self.blocked.items():

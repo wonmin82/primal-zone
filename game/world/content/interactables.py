@@ -98,4 +98,7 @@ for identity, presence, description, dialogue in (
 
 
 for definition in INTERACTABLES.values():
-    definition["actions"] = ACTIONS[definition["typeclass"]]
+    # Keep invalid roles available for aggregate diagnostics during registration.
+    role = definition.get("typeclass")
+    if isinstance(role, str) and role in ACTIONS:
+        definition["actions"] = ACTIONS[role]

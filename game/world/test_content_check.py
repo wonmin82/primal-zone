@@ -17,7 +17,7 @@ from world.test_map_metadata import sample
 
 
 class CommandTests(TestCase):
-    def command(self, injection="", *, probe=False, success=False):
+    def command(self, injection="", *, probe=False, success=False, source_typo=False):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             game = root / "game"
@@ -31,6 +31,10 @@ class CommandTests(TestCase):
                 shutil.copy(Path(__file__).parents[1] / "tests/installation_probe.py", base)
                 with content.open("a", encoding="utf8") as stream:
                     stream.write("\nfrom world.content_selection import select_probe\nselect_probe()\n")
+            if source_typo:
+                source = game / "world/content/interactables.py"
+                source.write_text(source.read_text(encoding="utf8").replace(
+                    '"typeclass": "JungleCache"', '"typeclass": "JungleCahce"'), encoding="utf8")
             init = game / "world/content/__init__.py"
             init.write_text(init.read_text(encoding="utf8").replace(
                 "REGISTRY = register", injection + "\nREGISTRY = register"), encoding="utf8")
@@ -61,6 +65,46 @@ runpy.run_path("scripts/dev.py", run_name="__main__")
         self.assertIn("probe 지역 조기 접근", output)
         self.assertIn("보호 조건 deep_jungle.claimed 누락", output)
         self.assertIn("deep_jungle 지역 조기 접근", self.command('DECLARATIONS[2].metadata.pop("requires")'))
+
+    def test_jungle_policy_is_independent_of_both_declarations(self):
+        for edit, expected in (
+            ('metadata.pop("requires")', None),
+            ('metadata["requires"]["flag"] = "generator_fixed"', (TOWER, "generator_fixed")),
+        ):
+            output = self.command(f"""
+from dataclasses import replace
+metadata = DECLARATIONS[2].metadata
+{edit}
+DECLARATIONS = (*DECLARATIONS[:2], replace(DECLARATIONS[2], protected_by={expected!r}))
+""")
+            self.assertIn("deep_jungle 지역 조기 접근 radio_tower.claimed", output)
+            self.assertIn("ridge → 북→jungle_edge", output)
+            self.assertIn("보호 조건 radio_tower.claimed 누락", output)
+
+    def test_unknown_service_and_firearm_kinds(self):
+        gun = 'ITEMS["explorer_machete"]["firearm_family"] = "invalid"'
+        for key in ("jungle_cache", "emergency_light_cache"):
+            output = self.command(f'INTERACTABLES["{key}"]["typeclass"] = "JungleCahce"')
+            self.assertIn(f"interactables/{key}.typeclass", output)
+        self.assertIn("explorer_machete].firearm_family", self.command(gun))
+        mixed = gun + '\nINTERACTABLES["emergency_light_cache"]["typeclass"] = "UnknownCache"'
+        output = self.command(mixed, source_typo=True)
+        self.assertEqual(output, self.command(mixed, source_typo=True))
+        for part in ("jungle_cache.typeclass", "JungleCahce", "emergency_light_cache.typeclass",
+                     "UnknownCache", "explorer_machete].firearm_family", "invalid", "생략"):
+            self.assertIn(part, output)
+        self.command("""
+from .interactables import ACTIONS
+ACTIONS["NewCache"] = ("조사",)
+INTERACTABLES["jungle_cache"]["typeclass"] = "NewCache"
+""", success=True)
+
+    def test_price_check_skips_invalid_family(self):
+        from world import final_content
+
+        with patch.dict(ITEMS["explorer_machete"], firearm_family="invalid"):
+            issues = final_content.errors()
+            self.assertTrue(any("explorer_machete].firearm_family" in issue and "생략" in issue for issue in issues))
 
     def test_open_town_can_host_a_locked_quest(self):
         output = self.command("""
