@@ -104,6 +104,7 @@ def register(declarations, interactables, items, shops, doors):
     from .validation.policies import door_errors, shop_errors
     from .validation.quests import quest_errors
     from .validation.references import (
+        alias_errors,
         facility_errors,
         item_field_errors,
         room_reference_errors,
@@ -115,6 +116,7 @@ def register(declarations, interactables, items, shops, doors):
     issues.extend(headquarters_errors(index.rooms, index.regions))
     issues.extend(elevator_errors(index.rooms, index.regions))
     issues.extend(item_field_errors(items))
+    issues.extend(alias_errors(items))
     issues.extend(facility_errors(FACILITIES))
     issues.extend(service_errors(interactables, index.rooms, shops))
     issues.extend(room_reference_errors(index.rooms, interactables, items, FACILITIES))

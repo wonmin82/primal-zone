@@ -26,6 +26,7 @@ from world.content.registry import assemble
 from world.content.validation import headquarters, policies, selection
 from world.content.validation.drops import drop_errors, progression_errors
 from world.content.validation.quests import quest_errors
+from world.content.validation.references import alias_errors as alias_errors
 from world.content.validation.references import (
     facility_errors,
     item_field_errors,
@@ -40,24 +41,6 @@ from world.quests import QUESTS
 
 def positive_number(value):
     return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
-
-
-def alias_errors(items):
-    from world.targets import normalized
-
-    seen, issues = {}, []
-    for identity, definition in items.items():
-        aliases = definition.get("aliases", ())
-        if not isinstance(aliases, (tuple, list)):
-            aliases = ()
-        for name in (identity, definition["name"], *aliases):
-            if not isinstance(name, str) or not name.strip():
-                continue
-            key = normalized(name)
-            if key in seen and seen[key] != identity:
-                issues.append(f"{identity}: 정규화 이름/alias가 {seen[key]}와 충돌합니다: {name}")
-            seen[key] = identity
-    return issues
 
 
 def _attack_narration_errors(identity, narration):
@@ -190,7 +173,6 @@ def errors(interactables):
         issues.extend(item_attack_narration_errors(key, data))
         issues.extend(recovery_errors(key, data, "recovery_bonus"))
     issues.extend(item_field_errors(ITEMS))
-    issues.extend(alias_errors(ITEMS))
     for zone, data in WEATHER_ZONES.items():
         if data.get("initial") not in WEATHERS:
             issues.append(f"{zone}: 초기 날씨가 없습니다.")

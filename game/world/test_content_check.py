@@ -93,6 +93,9 @@ ITEMS["water"].update(aliases=None, light_source="bright", power_source=42)
 ITEMS["field_ration"]["aliases"] = "alias"
 ITEMS["bandage"]["aliases"] = ["", 123]
 ITEMS["battery"]["aliases"] = {}
+del ITEMS["generator_repair_part"]["name"]
+ITEMS["jungle_cell"]["name"] = None
+ITEMS["scrap"]["aliases"] = ["ban-dage"]
 del HEADQUARTERS_ROOMS["outpost_equipment"]["access"]
 del HEADQUARTERS_ROOMS["outpost_weapon"]["access"]
 HEADQUARTERS_ROOMS["reserved_equipment"]["access"]["credential"] = "outpost_supply_pass"
@@ -104,6 +107,8 @@ HEADQUARTERS_ROOMS["reserved_weapon"]["access"]["available"] = True
                      "ITEMS[water].light_source", "ITEMS[water].power_source",
                      "ITEMS[field_ration].aliases: str", "ITEMS[battery].aliases: dict",
                      "ITEMS[bandage].aliases[0]: 빈 문자열", "ITEMS[bandage].aliases[1]: int",
+                     "ITEMS[generator_repair_part].name", "ITEMS[jungle_cell].name", "정규화 이름/alias",
+                     "ITEMS[scrap].aliases[0]", "ITEMS[bandage].id",
                      "outpost_equipment].access", "outpost_weapon].access",
                      "reserved_equipment].access.credential: special_supply_pass",
                      "reserved_weapon].access.available: False", "생략"):

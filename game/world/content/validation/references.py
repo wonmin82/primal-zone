@@ -151,6 +151,8 @@ def item_field_errors(items):
         if not isinstance(data, Mapping):
             continue
         path = f"ITEMS[{key}]"
+        if not _text(data.get("name")):
+            yield f"{path}.name: 필수 이름 누락 또는 형식 오류"
         aliases = data.get("aliases", ())
         if not isinstance(aliases, (tuple, list)):
             yield f"{path}.aliases: {type(aliases).__name__} 대신 목록 필요, 별칭 비교 생략"
@@ -170,3 +172,28 @@ def item_field_errors(items):
                     or type(light.get("range")) is not int or light["range"] < 0
                     or not _text(light.get("power_type"))):
                 yield f"{path}.light_source: 광원 정의가 유효하지 않습니다."
+
+
+def alias_errors(items):
+    from world.selection_numbers.keys import normalized
+
+    seen, issues = {}, []
+    for identity, definition in items.items():
+        if not isinstance(definition, Mapping):
+            continue
+        aliases = definition.get("aliases", ())
+        fields = [("id", identity), ("name", definition.get("name"))]
+        if isinstance(aliases, (tuple, list)):
+            fields.extend((f"aliases[{i}]", alias) for i, alias in enumerate(aliases))
+        for field, name in fields:
+            if not _text(name):
+                continue
+            key = normalized(name)
+            path = f"ITEMS[{identity}].{field}"
+            if not key:
+                issues.append(f"{path}: 정규화하면 비어 있는 이름")
+                continue
+            owner, source = seen.setdefault(key, (identity, path))
+            if owner != identity:
+                issues.append(f"{path}: 정규화 이름/alias가 {source}와 충돌합니다: {name}")
+    return issues
