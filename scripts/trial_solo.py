@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import runpy
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import traceback
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from time import monotonic
 
 from phase7c_fresh import FreshClient, FreshCloseout
 from smoke import Scenario, count_item, route, travel_to
@@ -145,9 +147,7 @@ class Expedition(FreshCloseout):
         p = self.first
         await route(p, DOCK)
         await p.act("윤대장에게 수락 말", lambda s: "정비기록" in s["quest"])
-        await route(p, (("북", "grass"), ("동", "wreck")))
-        await self.illuminate(collect=True)
-        await route(p, (("서", "grass"), ("북", "trail"), ("동", "office")))
+        await route(p, (("북", "grass"), ("북", "trail"), ("동", "office")))
         await p.act("정비기록 조사", lambda s: "발전기 수리" in s["quest"])
         await route(p, (("서", "trail"), ("남", "grass"), ("동", "wreck")))
         await p.act("보급상자 조사", lambda s: count_item(s, "generator_repair_part") == 3)
@@ -192,11 +192,22 @@ class Expedition(FreshCloseout):
         await p.act("윤대장에게 보고 말", lambda s: "선발대 길잡이" in s["quest"])
         assert count_item(p.state, "outpost_supply_pass") == 1
 
+    async def approach_jungle(self):
+        p = self.first
+        await route(p, EDGE[:1])
+        # Clear weather can change after 1,200 seconds. Never alter the game clock.
+        if monotonic() - self.scenario.harness.started_at >= 1200 or (
+                p.state["observation"]["effective_visibility"]["id"] != "clear"):
+            await route(p, (("동", "wreck"),))
+            await self.illuminate(collect=True)
+            await route(p, (("서", "grass"),))
+        await route(p, EDGE[1:])
+
     async def jungle(self):
         p = self.first
         await self.prepare_boss(advanced=True)
         await self.dock(p)
-        await route(p, EDGE)
+        await self.approach_jungle()
         await p.expect_text("북동", "깊은 밀림")
         await p.act("선발대 길잡이에게 수락 말", lambda s: "관측소" in s["quest"])
         await route(p, (("북", "jungle_watch"),))
@@ -442,7 +453,7 @@ async def exercise(source, path):
 def revision(paths):
     digest = hashlib.sha256()
     for path in sorted(paths):
-        digest.update(str(path).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+        digest.update(path.relative_to(SNAPSHOT.parents[1]).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -452,7 +463,7 @@ def qualification_revision():
     for folder in ("commands", "typeclasses", "world", "web", "server/conf"):
         paths.extend(p for p in (root / "game" / folder).rglob("*") if p.is_file()
                      and p.name != "secret_settings.py" and p.suffix != ".pyc" and "__pycache__" not in p.parts)
-    paths.extend(p for p in SNAPSHOT.parent.glob("*.py") if p.name not in ("trial_web.py", "trial_solo.py"))
+    paths.extend(p for p in SNAPSHOT.parent.glob("*.py") if p.name != "trial_web.py")
     return revision(paths)
 
 
@@ -465,33 +476,48 @@ def driver_revision(path):
     return revision(paths)
 
 
-async def interactive_checks(source, frozen):
-    # Reload the driver for an explicit retry after repairing a failed assertion.
-    import importlib
+def next_path():
+    # A synchronous input wait cannot service cancellation scheduled on the loop.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return input("command / web / lost / done > ").strip()
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
-    import trial_solo
 
+async def checked_path(source, path, frozen):
+    if qualification_revision() != frozen:
+        raise RuntimeError("선행 검증 입력이 달라졌습니다.")
+    version = driver_revision(path)
+    print("경로 시작", path, version, flush=True)
+    await exercise(source, path)
+    assert driver_revision(path) == version and qualification_revision() == frozen
+    print("경로 완료", path, version, flush=True)
+    return version
+
+
+async def run_paths(source, frozen, interactive):
     passed = {}
-    while (path := input("command / web / lost / done > ").strip()) != "done":
-        if path in PATHS:
-            passed.pop(path, None)
-            try:
-                if qualification_revision() != frozen:
-                    raise RuntimeError("선행 검증 입력이 달라졌습니다.")
-                version = driver_revision(path)
-                await importlib.reload(trial_solo).exercise(source, path)
-                assert driver_revision(path) == version and qualification_revision() == frozen
-                passed[path] = version
-                print("검증 버전", path, frozen, version, flush=True)
-            except Exception:
-                traceback.print_exc()
+    if interactive:
+        while (path := next_path()) != "done":
+            if path in PATHS:
+                passed.pop(path, None)
+                try:
+                    passed[path] = await checked_path(source, path, frozen)
+                except Exception:
+                    traceback.print_exc()
+    else:
+        for path in PATHS:
+            passed[path] = await checked_path(source, path, frozen)
     assert qualification_revision() == frozen
     assert passed == {path: driver_revision(path) for path in PATHS}, passed
 
 
 async def main(interactive):
-    frozen = qualification_revision() if interactive else None
+    frozen = qualification_revision()
+    print("선행 검증 버전", frozen, flush=True)
     source = Harness("full")
+    source.started_at = monotonic()
     owner, success = None, False
     try:
         await settle(asyncio.to_thread(source.prepare, SNAPSHOT, content="trial"))
@@ -500,12 +526,9 @@ async def main(interactive):
         with (source.run_dir / "game/server/conf/settings_smoke.py").open("a", encoding="utf-8") as stream:
             stream.write("\nNEW_ACCOUNT_REGISTRATION_ENABLED = True\n")
         await play(source, Expedition.qualify)
-        if not interactive:
-            for path in PATHS:
-                await exercise(source, path)
-            success = True
-            return
-        await interactive_checks(source, frozen)
+        if qualification_revision() != frozen:
+            raise RuntimeError("선행 임무 실행 중 검증 입력이 달라졌습니다.")
+        await run_paths(source, frozen, interactive)
         success = True
     finally:
         finish(source, owner, success)

@@ -50,16 +50,16 @@ class OwnedDatabaseTests(unittest.TestCase):
 
         for retry in (False, True):
             paths = ["command", "web", "lost", "command"] + (["command"] if retry else [])
-            driver = Mock(exercise=AsyncMock(side_effect=[None, None, None, RuntimeError(), None]))
+            driver = AsyncMock(side_effect=[None, None, None, RuntimeError(), None])
             with (self.subTest(retry=retry), patch("builtins.input", side_effect=[*paths, "done"]),
                   patch("trial_solo.qualification_revision", return_value="same"),
-                  patch("importlib.reload", return_value=driver), patch("traceback.print_exc")):
+                  patch("trial_solo.exercise", driver), patch("traceback.print_exc")):
                 if retry:
-                    asyncio.run(trial_solo.interactive_checks(object(), "same"))
+                    asyncio.run(trial_solo.run_paths(object(), "same", True))
                 else:
                     with self.assertRaises(AssertionError):
-                        asyncio.run(trial_solo.interactive_checks(object(), "same"))
-                self.assertEqual([call.args[1] for call in driver.exercise.await_args_list], paths)
+                        asyncio.run(trial_solo.run_paths(object(), "same", True))
+                self.assertEqual([call.args[1] for call in driver.await_args_list], paths)
 
     def test_interactive_rejects_different_revisions(self):
         import asyncio
@@ -82,9 +82,9 @@ class OwnedDatabaseTests(unittest.TestCase):
             with (self.subTest(change=change), patch("builtins.input", side_effect=inputs()),
                   patch("trial_solo.qualification_revision", game),
                   patch("trial_solo.driver_revision", side_effect=versions.get),
-                  patch("importlib.reload", return_value=Mock(exercise=AsyncMock())),
+                  patch("trial_solo.exercise", AsyncMock()),
                   patch("traceback.print_exc"), patch("builtins.print"), self.assertRaises(AssertionError)):
-                asyncio.run(trial_solo.interactive_checks(object(), "initial"))
+                asyncio.run(trial_solo.run_paths(object(), "initial", True))
 
     @unittest.skipIf(os.name == "nt", "POSIX termination")
     def test_termination_waits_for_worker_before_cleanup(self):
@@ -105,6 +105,7 @@ async def run():
         assert Path("worker_done").exists()
         Path("clean").touch()
 
+signal.signal(signal.SIGINT, signal.SIG_IGN)
 with termination_guard():
     try:
         asyncio.run(run())
@@ -116,6 +117,68 @@ with termination_guard():
                                     env={**os.environ, "PYTHONPATH": str(ROOT / "scripts")}, timeout=30)
             self.assertEqual(result.returncode, 12)
             self.assertTrue((Path(temp) / "clean").is_file())
+
+    def test_jungle_route_uses_emergency_light_if_needed(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import trial_solo
+
+        for now, sight, detour in ((950, "clear", False), (1200, "clear", True), (950, "poor", True)):
+            with self.subTest(now=now, sight=sight), patch("trial_solo.monotonic", return_value=now), \
+                    patch("trial_solo.route", new_callable=AsyncMock) as route:
+                trip = Mock(illuminate=AsyncMock())
+                trip.scenario.harness.started_at = 0
+                trip.first.state = {"observation": {"effective_visibility": {"id": sight}}}
+                asyncio.run(trial_solo.Expedition.approach_jungle(trip))
+                steps = sum((args.args[1] for args in route.await_args_list), ())
+                extra = (("동", "wreck"), ("서", "grass")) if detour else ()
+                self.assertEqual(steps, trial_solo.EDGE[:1] + extra + trial_solo.EDGE[1:])
+                if detour:
+                    trip.illuminate.assert_awaited_once_with(collect=True)
+                else:
+                    trip.illuminate.assert_not_awaited()
+
+    def test_qualification_includes_solo_source_but_not_web_retry(self):
+        import trial_solo
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            region = root / "game/tests/trial/region.py"
+            region.parent.mkdir(parents=True)
+            region.touch()
+            solo = root / "scripts/trial_solo.py"
+            solo.touch()
+            with patch.object(trial_solo, "SNAPSHOT", root / "scripts/trial_snapshot.py"):
+                before = trial_solo.qualification_revision()
+                (root / "scripts/trial_web.py").touch()
+                self.assertEqual(before, trial_solo.qualification_revision())
+                solo.write_text("def qualify(): pass", encoding="utf-8")
+                self.assertNotEqual(before, trial_solo.qualification_revision())
+
+    @unittest.skipIf(os.name == "nt", "POSIX termination")
+    def test_termination_during_interactive_input(self):
+        program = """
+import asyncio, os, signal
+from unittest.mock import patch
+from smoke_harness import termination_guard
+from trial_solo import next_path
+
+async def run():
+    with patch("builtins.input", side_effect=lambda _: os.kill(os.getpid(), signal.SIGTERM)):
+        next_path()
+
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+try:
+    with termination_guard():
+        asyncio.run(run())
+except KeyboardInterrupt:
+    assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    raise SystemExit(12)
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", program], cwd=ROOT / "scripts", timeout=30)
+        self.assertEqual(result.returncode, 12)
 
     def test_install_copy_preserves_failed_audit(self):
         import installation_check

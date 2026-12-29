@@ -79,10 +79,40 @@ async function reachGrass(p, lights) {
   else await walk();
 }
 
+// Install the loss observer before the game registers its first message listener.
+// Never inspect login data. Only observe the authenticated report window.
+function observeLoss() {
+  window.WebSocket = class extends WebSocket {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', event => {
+        const counts = window.reportCounts;
+        if (!counts) return;
+        const report = window.reportProbe;
+        if (report?.dropping) event.stopImmediatePropagation();
+        const [kind, args] = JSON.parse(event.data);
+        if (kind !== 'pz_log') return;
+        const line = args[0].segments.map(part => part.text).join('');
+        if (line.includes('탐사를 마쳤습니다.')) {
+          counts.completion++;
+          if (report?.dropping) report.completion++;
+        }
+        if (line.includes('받은 보상:')) {
+          counts.reward++;
+          if (report?.dropping) report.discarded++;
+        }
+      });
+    }
+  };
+}
+
 async function arrive(actors, objective, lights) {
-  const p = await actors.create(0);
-  // Observe incoming frames before the UI handler, including deliberately lost replies.
-  await p.page.evaluate(() => {
+  const p = await actors.create(0, undefined, lost ? observeLoss : undefined);
+  await p.page.evaluate(loss => {
+    if (loss) {
+      window.reportCounts = { completion: 0, reward: 0 };
+      return;
+    }
     const send = WebSocket.prototype.send;
     const counts = window.reportCounts = { completion: 0, reward: 0 };
     WebSocket.prototype.send = function(data) {
@@ -96,7 +126,7 @@ async function arrive(actors, objective, lights) {
       }, true);
       return send.call(this, data);
     };
-  });
+  }, lost);
   expect(sessions()[p.name]).toHaveLength(1);
   expect(p.state.zone).toBe('staging_room');
   await hint(p, objective);
@@ -140,21 +170,16 @@ async function deliveries(p, expected) {
 
 // Capture only the report invocation, after authentication. Suppress its
 // delivery to the UI while retaining independent network and DB observations.
-async function submitReport(p) {
+async function submitReport(p, stage) {
   await p.page.evaluate(drop => {
     const send = WebSocket.prototype.send;
-    const report = window.reportProbe = { sent: 0, discarded: 0 };
+    const report = window.reportProbe = { sent: 0, discarded: 0, completion: 0 };
     WebSocket.prototype.send = function(data) {
       if (JSON.parse(data)[0] === 'pz_dialogue') {
         report.sent++;
-        const discard = event => {
-          const [kind, args] = JSON.parse(event.data);
-          if (kind === 'pz_log' && args[0].segments.some(s => s.text.includes('받은 보상'))) report.discarded++;
-          event.stopImmediatePropagation();
-        };
-        if (drop) this.addEventListener('message', discard, true);
+        report.dropping = drop;
         report.retry = () => {
-          this.removeEventListener('message', discard, true);
+          report.dropping = false;
           WebSocket.prototype.send = send;
           send.call(this, data);
         };
@@ -165,13 +190,25 @@ async function submitReport(p) {
   const report = dialogue(p, '보고').last();
   const token = await report.getAttribute('data-dialogue-selection');
   const prompts = p.prompts;
+  if (lost) stage('보고 연속 클릭');
   await report.dblclick();
   await expect(report).toBeDisabled();
   await expect.poll(() => p.prompts).toBeGreaterThan(prompts);
   expect(await p.page.evaluate(() => window.reportProbe.sent)).toBe(1);
   const log = p.page.locator('#log');
   if (lost) {
-    await expect.poll(() => p.page.evaluate(() => window.reportProbe.discarded)).toBe(1);
+    const observed = () => p.page.evaluate(() => {
+      const { discarded, completion, sent } = window.reportProbe;
+      return { discarded, sent, ...window.reportCounts, droppedCompletion: completion };
+    });
+    stage('보고 응답 차단', { response: await observed() });
+    await expect.poll(observed).toEqual({
+      sent: 1, discarded: 1, droppedCompletion: 1, completion: 1, reward: 1,
+    });
+    stage('보고 화면 확인', {
+      response: await observed(),
+      visibleReward: await p.page.locator('#log article').filter({ hasText: '받은 보상:' }).count(),
+    });
     await expect(log).not.toContainText('받은 보상');
   } else {
     await expect(log).toContainText('받은 보상: 붕대 1개');
@@ -253,7 +290,12 @@ test('TEST-' + scenario + ' 시험 임무 실제 버튼과 보고 재요청', as
   expect(before.other).toEqual(initial.other);
   stage('보고', { loot: balance(before) });
   await talk(p, '진행', guide);
-  const token = await submitReport(p);
+  const token = await submitReport(p, stage);
+  if (lost) stage('보고 수신 대조', {
+    active: await dialogue(p, '보고').and(p.page.locator(':enabled')).count(),
+    visibleCompletion: await p.page.locator('#log article').filter({ hasText: '탐사를 마쳤습니다.' }).count(),
+    visibleReward: await p.page.locator('#log article').filter({ hasText: '받은 보상:' }).count(),
+  });
   stage('보고 확정', { submitted: await deliveries(p, 1) });
   const after = checkpoint(actors);
   expect(after.trial).toEqual({ ...before.trial, claimed: true });

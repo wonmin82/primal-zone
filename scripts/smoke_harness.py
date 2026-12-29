@@ -33,11 +33,16 @@ def termination_guard():
     def terminate(*_):
         signal.raise_signal(signal.SIGINT)
 
+    interrupt = signal.getsignal(signal.SIGINT)
+    if interrupt == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+        if interrupt == signal.SIG_IGN:
+            signal.signal(signal.SIGINT, interrupt)
 
 
 def fingerprint(path):

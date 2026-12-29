@@ -98,11 +98,12 @@ class Player {
 const test = base.extend({
   actors: async ({ browser }, use, testInfo) => {
     const players = [];
-    const create = async (index, viewport) => {
+    const create = async (index, viewport, initScript) => {
       const context = await browser.newContext({ viewport: viewport || { width: 1366, height: 768 } });
       const player = new Player(context, index);
       players.push(player); // newPage/login 실패도 정리한다.
       await player.initialize();
+      if (initScript) await player.page.addInitScript(initScript);
       return player.login();
     };
     try {
