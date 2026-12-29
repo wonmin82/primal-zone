@@ -45,6 +45,16 @@ def smoke_environment(run, mode, ports):
     return env
 
 
+def bind_database(run, env, content="normal"):
+    database = run / "evennia-smoke.sqlite3"
+    database.touch(exist_ok=False)
+    stat = database.stat()
+    owner = secrets.token_hex(16)
+    env.update(PRIMAL_SMOKE_CONTENT=content, PRIMAL_SMOKE_OWNER=owner)
+    with (run / ".primal-smoke").open("x", encoding="utf-8") as marker:
+        json.dump([str(run), content, owner, stat.st_dev, stat.st_ino], marker)
+
+
 class Harness:
     def __init__(self, mode):
         self.mode = mode
@@ -72,15 +82,22 @@ class Harness:
             raise RuntimeError("격리 DB 경로가 소유 실행 밖을 가리킵니다.")
         return fingerprint(database)
 
-    def prepare(self, setup_script=None):
+    def prepare(self, setup_script=None, *, content="normal"):
         parent = ROOT / "work" / "smoke"
         parent.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix=self.mode + "-", dir=parent)).resolve()
-        (self.run_dir / ".primal-smoke").touch()
+        if content not in ("normal", "probe"):
+            raise ValueError("지원하지 않는 격리 구성입니다.")
         game = self.run_dir / "game"
         for folder in ("commands", "typeclasses", "world", "web", "server/conf"):
             shutil.copytree(ROOT / "game" / folder, game / folder,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "secret_settings.py"))
+        probe = game / "world/content/probe.py"
+        if content == "probe":
+            probe.rename(probe.with_name("probe_base.py"))
+            shutil.copyfile(ROOT / "game/tests/installation_probe.py", probe)
+        else:
+            probe.unlink()
         (game / "server" / "logs").mkdir()
         (game / "server" / "conf" / "secret_settings.py").write_text(
             f"SECRET_KEY = {secrets.token_urlsafe(48)!r}\n", encoding="utf-8")
@@ -91,6 +108,7 @@ class Harness:
             self.ports[name] = reservation.getsockname()[1]
             self.reservations.append(reservation)
         self.env = smoke_environment(self.run_dir, self.mode, self.ports)
+        bind_database(self.run_dir, self.env, content)
         with (self.run_dir / "setup.log").open("w", encoding="utf-8") as log:
             subprocess.run([sys.executable, str(setup_script or ROOT / "scripts" / "smoke_setup.py")],
                            cwd=game, env=self.env, input=json.dumps(self.credentials), text=True,

@@ -30,8 +30,13 @@ put secret game- or server-specific settings in secret_settings.py.
 ######################################################################
 # This is the name of your game. Make it catchy!
 import os
+from pathlib import Path
 
-from evennia.settings_default import *  # noqa: F403
+if ("PRIMAL_SMOKE_RUN_DIR" in os.environ or (Path(__file__).resolve().parents[3] / ".primal-smoke").exists()
+        ) and os.environ.get("DJANGO_SETTINGS_MODULE") != "server.conf.settings_smoke":
+    raise RuntimeError("격리 실행은 전용 설정만 사용할 수 있습니다.")
+
+from evennia.settings_default import *  # noqa: E402,F403
 
 SERVERNAME = "원시구역"
 GAME_SLOGAN = "사냥하고, 강해지고, 잊힌 섬을 탐험하세요."

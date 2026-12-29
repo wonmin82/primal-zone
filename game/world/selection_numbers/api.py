@@ -532,6 +532,17 @@ def verify():
     return tuple(issues)
 
 
+def verify_initial():
+    """최초 설치에서만 번호 이력이 비어 있던 각 그룹의 시작값을 확인한다."""
+    issues = verify()
+    if issues:
+        raise ValidationError(f"최초 선택 번호 불일치: {issues}")
+    for scope in NumberScope.objects.prefetch_related("members"):
+        numbers = sorted(row.number for row in scope.members.all())
+        if numbers != list(range(1, len(numbers) + 1)) or scope.next_number != len(numbers) + 1:
+            raise ValidationError(f"최초 번호 이력 오류: {scope.scope_id}/{scope.group_id}")
+
+
 def backfill(*, dry_run=True, backup_path=None):
     """명시 maintenance. 쓰기 전 SQLite backup을 생성하고 기존 번호를 유지하며 최종 확정한다."""
     from world.item_entities.models import ItemEntity

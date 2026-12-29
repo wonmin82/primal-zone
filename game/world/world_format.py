@@ -81,11 +81,11 @@ def require_ready(audit):
     return marker
 
 
-def initialize_world(build, audit):
+def initialize_world(build, audit, *, restart_audit=None):
     """초기화 전체가 하나의 변경 단위다. 재실행은 실제 무결성만 검사하고 상태를 덮지 않는다."""
     with world_change():
         if _marker() is not None:
-            return require_ready(audit)
+            return require_ready(restart_audit or audit)
         assert_fresh()
         marker = create_script(WorldFormat)
         marker.db.version = FORMAT_VERSION

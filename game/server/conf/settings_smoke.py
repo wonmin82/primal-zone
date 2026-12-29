@@ -1,22 +1,23 @@
 """Quick/Full 실제 서버 전용 설정. dev.py가 만든 격리 환경에서만 로드한다."""
 
 import os
-from pathlib import Path
+import sys
 
-from server.conf.smoke_support import require_smoke, smoke_timings
+from server.conf.smoke_support import owned_run, require_smoke, smoke_timings
 
-# 기본 설정을 읽기 전에도 잘못된 실행을 차단한다. PG 환경 변수는 허용하지 않는다.
-_run = Path(os.environ["PRIMAL_SMOKE_RUN_DIR"]).resolve()
-if (
-    Path.cwd().resolve() != _run / "game"
-    or not (_run / ".primal-smoke").is_file()
-    or any(key.startswith("PRIMAL_DB_") for key in os.environ)
-):
-    raise RuntimeError("격리된 smoke 실행 환경이 아닙니다.")
+_run, _content = owned_run()
+if _content == "probe":
+    from world.content_selection import select_probe
 
+    select_probe()
+
+from server.conf import secret_settings  # noqa: E402
 from server.conf.settings import *  # noqa: E402,F403
 
+if hasattr(secret_settings, "DATABASES"):
+    raise RuntimeError("smoke DB 설정 덮어쓰기는 허용되지 않습니다.")
 PRIMAL_SMOKE = True
+PRIMAL_SMOKE_CONTENT = _content
 PRIMAL_SMOKE_RUN_DIR = str(_run)
 PRIMAL_SMOKE_MODE = os.environ["PRIMAL_SMOKE_MODE"]
 DATABASES = {
@@ -42,7 +43,6 @@ for _key, _value in smoke_timings(PRIMAL_SMOKE_MODE).items():
     globals()["PRIMAL_" + _key] = _value
 
 # 초기화/fixture와 동일한 DB guard를 설정 로드 시에도 적용한다.
-import sys  # noqa: E402
 
 require_smoke(sys.modules[__name__])
 

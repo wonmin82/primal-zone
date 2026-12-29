@@ -503,29 +503,61 @@ class SmokeContractsTests(TestCase):
         with self.assertRaisesRegex(RuntimeError, "marker"):
             require_smoke(SimpleNamespace(PRIMAL_SMOKE=False))
 
-    def test_marker_alone_cannot_authorize_other_database_or_directory(self):
+    def test_crossed_configuration_rejected_before_sqlite_open(self):
         with tempfile.TemporaryDirectory() as folder:
-            run = Path(folder).resolve()
-            (run / ".primal-smoke").touch()
-            config = SimpleNamespace(PRIMAL_SMOKE=True, PRIMAL_SMOKE_RUN_DIR=folder,
-                                     GAME_DIR=str(run / "game"), DATABASES={"default": {
-                                         "ENGINE": "django.db.backends.sqlite3",
-                                         "NAME": str(run / "evennia-smoke.sqlite3")}})
-            require_smoke(config)
-            for engine, database, game in (
-                ("django.db.backends.postgresql", "play", str(run / "game")),
-                ("django.db.backends.sqlite3", str(run / "evennia.db3"), str(run / "game")),
-                ("django.db.backends.sqlite3", str(run / "evennia-smoke.sqlite3"), str(PROJECT / "game")),
-            ):
-                with self.subTest(engine=engine, database=database, game=game):
-                    bad = SimpleNamespace(**vars(config))
-                    bad.DATABASES = {"default": {"ENGINE": engine, "NAME": database}}
-                    bad.GAME_DIR = game
-                    with self.assertRaises(RuntimeError):
-                        require_smoke(bad)
-            (run / ".primal-smoke").unlink()
-            with self.assertRaises(RuntimeError):
-                require_smoke(config)
+            cases = []
+            for content in ("normal", "probe"):
+                run = Path(folder).resolve() / content
+                game = run / "game"
+                for package in ("world", "server/conf"):
+                    shutil.copytree(PROJECT / "game" / package, game / package,
+                                    ignore=shutil.ignore_patterns("secret_settings.py", "__pycache__"))
+                (game / "server/__init__.py").touch()
+                (game / "server/conf/secret_settings.py").write_text("SECRET_KEY = 'temporary'\n")
+                if content == "normal":
+                    (game / "world/content/probe.py").unlink()
+                env = smoke_harness.smoke_environment(run, "quick", dict(ws=1, http=2, internal=3, amp=4))
+                smoke_harness.bind_database(run, env, content)
+                cases.append((game, env))
+
+            code = """
+import sys
+def forbid(event, args):
+    if event == 'sqlite3.connect':
+        raise AssertionError('SQLite opened')
+sys.addaudithook(forbid)
+from django.conf import settings
+from server.conf.smoke_support import require_smoke
+try:
+    settings.DATABASES
+    exec(sys.argv[1])
+    require_smoke(settings)
+except RuntimeError as exc:
+    if 'smoke' not in str(exc) and '격리' not in str(exc):
+        raise
+    print('blocked')
+else:
+    raise AssertionError('accepted')
+"""
+            for (game, env), (other, foreign) in (cases, cases[::-1]):
+                db = other.parent / "evennia-smoke.sqlite3"
+                for cwd, overrides, change in (
+                    (other, {}, ""),
+                    (game, {"PRIMAL_SMOKE_RUN_DIR": str(other.parent)}, ""),
+                    (game, {"PRIMAL_SMOKE_CONTENT": foreign["PRIMAL_SMOKE_CONTENT"]}, ""),
+                    (game, {"PRIMAL_SMOKE_OWNER": foreign["PRIMAL_SMOKE_OWNER"]}, ""),
+                    (game, {"DJANGO_SETTINGS_MODULE": "server.conf.settings"}, ""),
+                    (game, {"PRIMAL_DB_NAME": str(db)}, ""),
+                    (game, {}, f"settings.DATABASES['default']['NAME'] = {str(db)!r}"),
+                    (game, {}, "settings.DATABASES['default']['ENGINE'] = 'django.db.backends.postgresql'"),
+                    (game, {}, f"settings.GAME_DIR = {str(other)!r}"),
+                    (game, {}, f"settings.PRIMAL_SMOKE_CONTENT = {foreign['PRIMAL_SMOKE_CONTENT']!r}"),
+                ):
+                    result = subprocess.run([sys.executable, "-c", code, change], cwd=cwd,
+                                            env={**env, **overrides}, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("blocked", result.stdout)
+                self.assertEqual(db.stat().st_size, 0)
 
     def test_smoke_environment_ignores_user_postgres_and_python_settings(self):
         with patch.dict(os.environ, {"PRIMAL_DB_NAME": "do-not-connect", "PRIMAL_DB_PASSWORD": "private",
@@ -540,8 +572,9 @@ class SmokeContractsTests(TestCase):
     def test_loaded_smoke_settings_use_marker_sqlite_and_correct_mode(self):
         with tempfile.TemporaryDirectory() as folder:
             run = Path(folder).resolve()
-            (run / ".primal-smoke").touch()
             game = run / "game"
+            (game / "server").mkdir(parents=True)
+            (game / "server/__init__.py").touch()
             shutil.copytree(PROJECT / "game" / "server" / "conf", game / "server" / "conf",
                             ignore=shutil.ignore_patterns("secret_settings.py", "__pycache__"))
             (game / "server" / "conf" / "secret_settings.py").write_text("SECRET_KEY = 'temporary'\n")
@@ -551,6 +584,11 @@ class SmokeContractsTests(TestCase):
             for mode in ("quick", "full"):
                 env = smoke_harness.smoke_environment(run, mode,
                                                      {"ws": 4102, "http": 4101, "internal": 4105, "amp": 4106})
+                if mode == "quick":
+                    smoke_harness.bind_database(run, env)
+                    owner = env["PRIMAL_SMOKE_OWNER"]
+                else:
+                    env.update(PRIMAL_SMOKE_OWNER=owner, PRIMAL_SMOKE_CONTENT="normal")
                 env["PYTHONPATH"] += os.pathsep + str(PROJECT / "game")
                 output = subprocess.check_output([sys.executable, "-c", code], cwd=game, env=env, text=True)
                 marker, databases, timing, registration = json.loads(output.splitlines()[-1])
