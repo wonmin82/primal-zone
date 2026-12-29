@@ -297,6 +297,8 @@ class DistantViewTests(WorldCommandTest):
         self.assertIn("회수부품", self.command("시체 2 봐"))
 
     def test_gate_preview_does_not_unlock_or_traverse(self):
+        from world.navigation import entry_block
+
         for source, destination, reason in (
             ("marsh", "ridge", "잠긴 진입문"),
             ("ridge", "jungle_edge", "아직 자세히 살펴볼 수 없다"),
@@ -304,6 +306,7 @@ class DistantViewTests(WorldCommandTest):
         ):
             with self.subTest(destination=destination):
                 self.char1.location = self.rooms[source]
+                self.char1.change(lambda p: p["quests"]["radio_tower"].update(claimed=destination == "jungle_gate"))
                 target = self.rooms[destination]
                 box = create_object(Container, key="관찰차단상자", location=target)
                 box.db.items = {"water": 3}
@@ -331,7 +334,7 @@ class DistantViewTests(WorldCommandTest):
                         for s in output.segments
                     )
                 )
-                requirement = ROOMS[destination]["requires"]
+                requirement = entry_block(before_profile, destination)
                 with patch.object(self.char1, "msg") as message:
                     self.char1.execute_cmd("북")
                 message.assert_any_call(requirement["message"])
@@ -361,11 +364,13 @@ class DistantViewTests(WorldCommandTest):
     def test_observation_message_is_optional_and_fallback_does_not_read_destination(self):
         self.char1.location = self.rooms["ridge"]
         target = self.rooms["jungle_edge"]
-        requirement = dict(ROOMS["jungle_edge"]["requires"])
+        from world.content import REGIONS
+
+        requirement = dict(REGIONS["deep_jungle"]["requires"])
         requirement.pop("observe_message")
         before = deepcopy(self.char1.profile())
         with (
-            patch.dict(ROOMS["jungle_edge"], {"requires": requirement}),
+            patch.dict(REGIONS["deep_jungle"], {"requires": requirement}),
             patch.object(
                 target,
                 "return_distant_appearance",

@@ -91,13 +91,24 @@ class HeadquartersTests(GameCommandTest):
         self.assertEqual(self.char1.zone, "hq_concourse")
 
     def test_blocked_inputs_keep_room_profile_and_world_unchanged(self):
+        from world.content import DIRECTIONS
+        from world.exit_presentation import exit_entries
+
+        closed = [room["blocked_exits"] for room in HQ_ROOMS.values() if room.get("blocked_exits")]
+        self.assertEqual((len(closed), sum(map(len, closed))), (9, 10))
         for zone, definition in HQ_ROOMS.items():
             for direction, message in definition.get("blocked_exits", {}).items():
                 self.char1.location = self.rooms[zone]
                 before = deepcopy(self.char1.profile())
-                with patch.object(self.char1, "msg") as output:
-                    self.char1.execute_cmd(direction)
-                self.assertIn(message, str(output.call_args_list))
+                row = next(e for e in exit_entries(self.char1) if e["name"] == direction)
+                self.assertEqual((row["exists"], row["can_move"], row["reason"], row["destination_name"]),
+                                 (False, False, message, "—"))
+                alias = DIRECTIONS[direction]["alias"]
+                for key in (direction, alias, alias.upper(), DIRECTIONS[direction]["shortcut"]):
+                    for raw in (key, key + " 봐"):
+                        with patch.object(self.char1, "msg") as output:
+                            self.char1.execute_cmd(raw)
+                        self.assertIn(message, str(output.call_args_list), (zone, raw))
                 self.assertEqual(self.char1.location, self.rooms[zone])
                 self.assertEqual(self.char1.profile(), before)
                 self.assertNotIn(direction, {exit_obj.key for exit_obj in self.rooms[zone].exits})

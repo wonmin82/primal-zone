@@ -14,6 +14,7 @@ from world import text as ft
 from world.actions.gateway import ResultStatus
 from world.actions.global_actions import invoke, select_look_reference
 from world.bootstrap import build_world
+from world.content import ROOMS
 from world.door_entities.models import Door, DoorInstallation
 from world.door_keys import issue_key
 from world.multiplayer import world_change
@@ -23,6 +24,25 @@ from tests.item_entity_fixture import NativeItemTest
 
 
 class DoorTest(WorldCommandTest):
+    def test_facility_before_door_before_combat(self):
+        from world.exit_presentation import exit_entries
+
+        self.char1.db.profile = {**self.char1.profile_snapshot(), "combat_target": 999}
+        endpoint = self.door().exit_a
+        for available, state, status in ((False, "LOCKED", "시설 폐쇄"), (True, "LOCKED", "문 잠김"),
+                                         (True, "CLOSED", "문 닫힘"), (True, "OPEN", "전투 중 이동 불가")):
+            with patch.dict(ROOMS["hq_admin_office"], access={"available": available}):
+                Door.objects.filter(door_id="hq_admin_door").update(state=state, auto_close_at=160 if state == "OPEN" else None)
+                row = next(e for e in exit_entries(self.char1, observed_at=100) if e["name"] == "동")
+                self.assertEqual(row["status"], status)
+                self.assertFalse(row["can_move"])
+                self.char1.msg.reset_mock()
+                self.assertFalse(endpoint.at_traverse(self.char1, endpoint.destination))
+                self.assertIn(row["reason"], str(self.char1.msg.call_args_list))
+                self.assertEqual(self.char1.zone, "hq_concourse")
+                self.assertEqual(endpoint.destination.key in str(endpoint.return_appearance(self.char1, observed_at=100)),
+                                 state == "OPEN")
+
     character_typeclass = Explorer
 
     def setUp(self):
@@ -563,8 +583,8 @@ class DoorTest(WorldCommandTest):
         ordinary.db.err_traverse = "이동 실패 안내"
         cases = (
             (self.door().exit_a, nullcontext(), nullcontext(), "문이 잠겨 있습니다. 먼저 풀어 주세요."),
-            (ordinary, patch("world.access.can_enter", return_value=False),
-             patch("world.access.entry_message", return_value="출입 조건을 충족하지 못했습니다."),
+            (ordinary, patch.dict(ROOMS["dock"], requires=dict(quest="radio_tower", flag="claimed",
+                                                              message="출입 조건을 충족하지 못했습니다.")), nullcontext(),
              "출입 조건을 충족하지 못했습니다."),
             (ordinary, patch.object(self.char1, "move_to", return_value=False), nullcontext(), "이동 실패 안내"),
         )
@@ -611,14 +631,36 @@ class DoorTest(WorldCommandTest):
             return errors
 
         with patch.object(SIGNAL_EXIT_TRAVERSED, "send") as signal:
-            hidden = web_click("hidden-exit")
-            self.assertEqual(invoke(self.char1, self.session, "traverse", exit_id=endpoint.pk).messages,
-                             ("공개 출구의 이동 제한",))
+            from world.exit_presentation import exit_entries
+
+            endpoint.locks.add("view:all();traverse:all()")
+            button = next(e["name"] for e in exit_entries(self.char1) if e["name"] == endpoint.key and e["can_move"])
+
+            def responses(label):
+                self.assertNotIn(button, [e["name"] for e in exit_entries(self.char1)])
+                output = []
+                for command in ("w", button, "서 봐"):
+                    self.char1.msg.reset_mock()
+                    output.append(self.raw(command))
+                    self.assertEqual(self.char1.location, origin)
+                result = invoke(self.char1, self.session, "traverse", exit_id=endpoint.pk)
+                self.assertEqual(result.status, ResultStatus.REFUSED)
+                return output, result.messages, web_click(label)
+
             endpoint.location = None
-            self.assertEqual(web_click("absent-exit"), hidden)
+            absent = responses("absent-exit")
             endpoint.location = origin
+            for lock in ("all()", "false()"):
+                endpoint.locks.add(f"view:false();traverse:{lock}")
+                self.assertEqual(responses("hidden-" + lock[:2]), absent)
+                self.assertFalse(endpoint.at_traverse(self.char1, endpoint.destination))
+                self.assertFalse(self.char1.at_pre_move(endpoint.destination, move_type="traverse", exit_obj=endpoint))
             endpoint.locks.add("view:all()")
             self.assertIn("공개 출구의 이동 제한", web_click("visible-exit")[0])
+            self.char1.msg.reset_mock()
+            self.assertIn("공개 출구의 이동 제한", self.raw(button))
+            self.assertEqual(next(e["reason"] for e in exit_entries(self.char1) if e["name"] == button),
+                             "공개 출구의 이동 제한")
             signal.assert_not_called()
 
     def test_gateway_door_signal_requires_outer_commit_and_extends_deadline_once(self):
@@ -967,12 +1009,11 @@ class DoorTest(WorldCommandTest):
     def test_gate_and_credential_and_open_door_do_not_bypass_each_other(self):
         from world.access import can_enter
         self.opened()
-        with patch("world.access.can_enter", return_value=False), patch("world.access.entry_message", return_value="출입할 수 없습니다."):
+        with patch.dict(ROOMS["hq_admin_office"], access={"credential": "outpost_supply_pass"}):
             self.assertFalse(self.door().exit_a.at_traverse(self.char1, self.rooms["hq_admin_office"]))
         self.assertEqual(self.door().auto_close_at, 160)
         self.assertFalse(can_enter(self.char1, self.rooms["outpost_weapon"]))
-        from world.content import ROOMS
-        admin = {**ROOMS["hq_admin_office"], "requires": {"quest": "tower", "flag": "completed", "observe_message": "그 너머는 살펴볼 수 없다."}}
+        admin = {**ROOMS["hq_admin_office"], "requires": {"quest": "tower", "flag": "completed", "message": "차단", "observe_message": "그 너머는 살펴볼 수 없다."}}
         from world.distant_presentation import DistantViewContext
         with patch.dict(ROOMS, {"hq_admin_office": admin}):
             context = DistantViewContext(self.char1, self.char1.location, self.rooms["hq_admin_office"], self.door().exit_a, "동", observed_at=100)

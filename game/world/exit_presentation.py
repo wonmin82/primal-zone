@@ -9,69 +9,46 @@ from world.content.directions import PLANAR_DIRECTIONS
 
 def exit_entries(viewer, room=None, observed_at=None, *, reveal_observed=True, map_doors=None):
     """나침반·조회·지도·웹이 공유하는 공개 정보. 숨긴 목적지 ID는 반환하지 않는다."""
-    from world.access import entry_message
+    from world.access import Restriction, movement_block
     from world.distant_presentation import DistantViewContext
-    from world.doors import exit_block, exit_block_detail, state_for_exit
+    from world.doors import current_door_overlays
     from world.observation import can_perceive, context_for
 
     room = viewer.location if room is None else room
     if room is None:
         return []
     now = time() if observed_at is None else observed_at
-    profile = viewer.profile_snapshot()
-    context = context_for(viewer, room, now)
+    profile = viewer.profile_snapshot(with_equipment_display=True, observed_at=now)
+    context = context_for(viewer, room, now, profile=profile)
     definition = ROOMS.get(room.db.zone_id, {})
     actual = {obj.key: obj for obj in room.exits if can_perceive(obj, context)}
     blocked = definition.get("blocked_exits", {})
     # 특수 출구는 콘텐츠 정의 순서, 정의 밖 사용자 출구는 실제 객체 순서를 유지한다.
     names = dict.fromkeys([*definition.get("exits", {}), *actual, *blocked])
+    overlays = current_door_overlays(context, room.db.zone_id, actual) if map_doors is not None else set()
     entries = []
     for name in ordered_directions(names):
         obj = actual.get(name)
-        if obj is None:
+        if obj is None or name in blocked:
             if name in blocked:
                 entries.append(dict(name=name, exists=False, can_move=False, status="폐쇄",
                                     reason=blocked[name], destination_name="—"))
             continue
         destination = obj.destination
-        reason = blocked.get(name) or (entry_message(viewer, destination) if destination else "목적지가 없습니다.")
-        entry_allowed = reason is None
-        traversable = obj.access(viewer, "traverse")
-        # Evennia parser와 같은 생성된 명령의 access()를 사용한다. CmdSet은 저장하지 않는다.
-        command_allowed = any(command.access(viewer, "cmd") for command in obj.create_exit_cmdset(obj)
-                              if getattr(command, "is_exit", False))
+        if obj.pk in overlays and name in definition.get("exits", {}):
+            map_doors.append(name)
+        block = movement_block(viewer, destination, obj, now=now, profile=profile, observation=context)
         target_data = ROOMS.get(destination.db.zone_id, {}) if destination else {}
-        if reason:
-            access = target_data.get("access", {})
-            status = ("시설 폐쇄" if name in blocked or access.get("available") is False else
-                      "출입증 필요" if access.get("credential") else "임무 조건 미충족")
-            if destination is None:
-                status = "시설 폐쇄"
-        elif not command_allowed or not traversable:
-            status, reason = "시설 폐쇄", "출구를 이용할 수 없습니다."
-        elif profile.get("combat_target"):
-            status, reason = "전투 중 이동 불가", "전투 중에는 이동할 수 없습니다."
-        else:
-            status = "이동 가능"
-        if map_doors is None:
-            door_reason = exit_block(obj, viewer, now)
-        else:
-            door_reason, visible_block = exit_block_detail(obj, viewer, now)
-            if visible_block and name in definition.get("exits", {}):
-                map_doors.append(name)
-        if not reason and door_reason:
-            reason = door_reason
-            state = state_for_exit(obj, now)
-            status = "문 잠김" if state == "LOCKED" and "잠겨" in reason else "문 닫힘" if state == "CLOSED" and "닫혀" in reason else "시설 폐쇄"
         disclosed = False
         if destination and destination.access(viewer, "view"):
             visited = destination.db.zone_id in profile.get("visited", ())
             disclosed = visited
-            if not visited and reveal_observed and entry_allowed and command_allowed and traversable:
-                observation = DistantViewContext(viewer, room, destination, obj, name, observed_at=now)
+            if not visited and reveal_observed and (not block or block.kind is Restriction.COMBAT):
+                observation = DistantViewContext(viewer, room, destination, obj, name, observed_at=now,
+                                                 listing_profile=profile)
                 disclosed = getattr(obj, "can_observe_through", lambda context: False)(observation)
-        entries.append(dict(name=name, exists=True, can_move=status == "이동 가능", status=status,
-                            reason=reason or "", destination_name=(target_data.get("name", destination.key)
+        entries.append(dict(name=name, exists=True, can_move=block is None, status=block.kind.value if block else "이동 가능",
+                            reason=block.reason if block else "", destination_name=(target_data.get("name", destination.key)
                             if disclosed else "미탐사")))
     return entries
 

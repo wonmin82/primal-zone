@@ -116,6 +116,11 @@ def visible_rooms(viewer, zones, current, visited, *, view_check=None):
             if zone == current or (view_check or _view)(room, viewer)}
 
 
+def visible_visits(viewer, visited):
+    known = set(visited).intersection(ROOMS)
+    return visible_rooms(viewer, known, viewer.zone, known)
+
+
 def _exit_mismatch(zone, direction, pk, problem, visible):
     if visible:
         raise RuntimeGraphMismatch(f"{problem}: {zone}/{direction} (Exit #{pk})")

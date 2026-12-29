@@ -10,7 +10,7 @@ from evennia.utils import delay
 from evennia.utils.dbserialize import deserialize
 from world import recovery, rules, shared_combat
 from world import text as ft
-from world.access import can_enter, entry_message
+from world.access import movement_block
 from world.content import (
     ITEMS,
     REGIONS,
@@ -326,11 +326,13 @@ class Explorer(DistantPresenceMixin, DefaultCharacter):
         inventory = eq.inventory_rows(profile)
         instructor = instructor_for(self, observed_at=observed_at)
         from world.exit_presentation import exit_entries
+        from world.map_projection import visible_visits
 
         sessions = self.sessions.all()
         web = [session for session in sessions if session.protocol_key in WEB_PROTOCOLS]
         map_doors = [] if web else None
         exits = exit_entries(self, observed_at=observed_at, map_doors=map_doors)
+        visits = visible_visits(self, profile["visited"])
         payload = {
             "growth": rules.growth_state(profile),
             "max_level": rules.MAX_LEVEL,
@@ -363,7 +365,7 @@ class Explorer(DistantPresenceMixin, DefaultCharacter):
             "heavy_ready": observed_at >= profile["heavy_ready_at"],
             "queued_action": profile["queued_action"],
             "quest": self.quest_text(profile),
-            "visited": [ROOMS[key]["name"] for key in profile["visited"] if key in ROOMS],
+            "visited": [ROOMS[key]["name"] for key in profile["visited"] if key in visits],
         }
         if not web:
             self.msg(pz_state=([payload], {}))
@@ -506,19 +508,13 @@ class Explorer(DistantPresenceMixin, DefaultCharacter):
         return deliver
 
     def at_pre_move(self, destination, move_type="move", **kwargs):
-        # 손상된 endpoint가 기본 Exit Typeclass로 바뀌어도 엔진 경로에서 문을 우회하지 않는다.
         exit_obj = kwargs.get("exit_obj")
-        if move_type == "traverse" and exit_obj:
-            from world.doors import state_for_exit
-            if state_for_exit(exit_obj) not in (None, "OPEN"):
-                self.msg(ft.text("출구를 이용할 수 없습니다."))
-                return False
-        profile = self.profile()
-        if profile.get("combat_target"):
-            self.msg("전투 중에는 이동할 수 없습니다. '도망'으로 교전을 끝내세요.")
+        if move_type == "traverse" and not exit_obj:
+            self.msg("출구를 이용할 수 없습니다.")
             return False
-        if not can_enter(self, destination):
-            self.msg(entry_message(self, destination))
+        block = movement_block(self, destination, exit_obj)
+        if block:
+            self.msg(block.reason)
             return False
         allowed = super().at_pre_move(destination, move_type=move_type, **kwargs)
         if allowed:

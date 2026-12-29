@@ -128,16 +128,21 @@ def _prerequisite_errors(requires, flags):
     return issues
 
 
-def _gate_errors(zone, requirement, flags):
-    path = f"rooms/{zone}/requires"
+def _gate_errors(path, requirement, flags, *, allow_empty):
     if not isinstance(requirement, Mapping):
         return [f"{path}: 진입 조건 형식 오류로 참조 검사 생략"]
-    if not requirement:  # 기존 빈 사전은 진입 제한이 없는 방이다.
-        return []
-    issues = []
+    if not requirement:
+        return [] if allow_empty else [f"{path}: 지역 진입 조건을 비워 둘 수 없습니다."]
+    issues = [f"{path}/{key}: 지원하지 않는 진입 조건 필드입니다." for key in requirement
+              if key not in ("quest", "flag", "also", "message", "observe_message")]
     quest, flag = requirement.get("quest"), requirement.get("flag")
     if not _text(quest) or not _text(flag) or flag not in flags.get(quest, ()):
         issues.append(f"{path}: Gate 진행 필드 {quest}/{flag}가 없습니다.")
+    extra = requirement.get("also", ())
+    if not isinstance(extra, (list, tuple)) or not _text(quest) or any(
+        not _text(key) or key not in flags.get(quest, ()) for key in extra
+    ):
+        issues.append(f"{path}/also: 추가 진행 필드 오류")
     if not _text(requirement.get("message")):
         issues.append(f"{path}/message: 진입 거절 문구가 필요합니다.")
     if "observe_message" in requirement and not _text(requirement["observe_message"]):
@@ -295,7 +300,12 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
             if targets[enemy_id] != [enemy.get("boss_quest")]:
                 issues.append(f"enemies/{enemy_id}/boss_quest: 임무의 처치 대상과 일치해야 합니다.")
     issues.extend(_prerequisite_errors(requires, flags))
-    for zone, room in rooms.items():
-        if isinstance(room, Mapping) and "requires" in room:
-            issues.extend(_gate_errors(zone, room["requires"], flags))
+    groups = {"rooms": rooms}
+    if registry is not None:
+        groups["regions"] = registry.regions
+    for kind, definitions in groups.items():
+        for key, definition in definitions.items():
+            if isinstance(definition, Mapping) and "requires" in definition:
+                issues.extend(_gate_errors(f"{kind}/{key}/requires", definition["requires"], flags,
+                                           allow_empty=kind == "rooms"))
     return issues

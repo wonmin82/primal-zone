@@ -8,6 +8,8 @@ from world.content import (
     ENEMIES,
     EQUIPMENT_ACTIONS,
     ITEMS,
+    REGIONS,
+    ROOM_REGION,
     ROOMS,
     SALVAGE_CREDIT_RATE,
     SHOP_CATALOGS,
@@ -23,11 +25,16 @@ class ObservationContentRulesTests(TestCase):
             profile = rules.new_profile()
             before = deepcopy(profile)
             block = entry_block(profile, zone)
-            self.assertEqual(block, room.get("requires"))
+            region = REGIONS[ROOM_REGION[zone]].get("requires")
+            self.assertEqual(block, region or room.get("requires"))
             self.assertEqual(profile, before)
             if block:
                 self.assertTrue(block["message"])
                 profile["quests"][block["quest"]][block["flag"]] = True
+                if region and room.get("requires"):
+                    second = entry_block(profile, zone)
+                    self.assertEqual(second, room["requires"])
+                    profile["quests"][second["quest"]][second["flag"]] = True
                 self.assertIsNone(entry_block(profile, zone))
         self.assertIsNone(entry_block({}, "not_a_zone"))
 

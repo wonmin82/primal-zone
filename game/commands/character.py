@@ -146,7 +146,9 @@ class Map(GameCommand):
             self.caller.msg(message)
 
     def show_list(self):
-        visited = set(self.caller.profile_snapshot()["visited"])
+        from world.map_projection import visible_visits
+
+        visited = visible_visits(self.caller, self.caller.profile_snapshot()["visited"])
         lines = ["방문한 장소만 표시됩니다.", ""]
         for region in REGIONS.values():
             region_rooms = [key for key in region["rooms"] if key in visited]
@@ -156,11 +158,9 @@ class Map(GameCommand):
             for key in region_rooms:
                 room = ROOMS[key]
                 mark = " ← 현재" if self.caller.zone == key else ""
-                from world.bootstrap import get_room
                 from world.exit_presentation import exit_entries
 
-                actual_room = get_room(key)
-                entries = exit_entries(self.caller, actual_room, reveal_observed=False) if actual_room else []
+                entries = exit_entries(self.caller, visited[key], reveal_observed=False)
                 exits = ft.join(
                     [ft.text(ft.token("direction", entry["name"]), ": ",
                              entry["destination_name"] if entry["exists"] else "폐쇄")

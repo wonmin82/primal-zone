@@ -18,6 +18,13 @@ def _engine_matches(text, cmdset, caller, match_index, session):
     syntax = build_matches(text, engine, include_prefixes=True)
     if not syntax:
         syntax = build_matches(text, engine, include_prefixes=False)
+    from world.access import visible_exit
+
+    hidden = {id(m[2]) for m in syntax if getattr(m[2], "is_exit", False)
+              and not visible_exit(caller, m[2].obj)}
+    if hidden:
+        engine = [cmd for cmd in engine if id(cmd) not in hidden]
+        syntax = [m for m in syntax if id(m[2]) not in hidden]
     # Exit의 추가 인자는 공통 명령 경계에서 거절한다. 후치형 보기 선택은 계속 허용한다.
     matches = [m for m in default_parser(text, engine, caller, match_index, session)
                if not (getattr(m[2], "is_exit", False) and m[1].strip())]

@@ -4,6 +4,7 @@ from world.content_selection import selected_regions
 
 from . import drop_data, quest_data
 from .deep_jungle import ENEMIES as JUNGLE_ENEMIES
+from .deep_jungle import ENTRY as JUNGLE_ENTRY
 from .deep_jungle import ROOMS as JUNGLE_ROOMS
 from .directions import (
     DIRECTION_ALIASES,
@@ -47,7 +48,7 @@ def declarations(selection):
         "deep_jungle": Region(
             "deep_jungle", "deep_jungle",
             {"name": "깊은 밀림", "weather_zone": "island",
-             "recommended_level": (4, 10), "entry": "jungle_edge"},
+             "recommended_level": (4, 10), "entry": "jungle_edge", "requires": JUNGLE_ENTRY},
             JUNGLE_ROOMS, JUNGLE_ENEMIES, quest_data.JUNGLE, drop_data.JUNGLE,
         ),
     }
