@@ -39,7 +39,9 @@ class RegionTests(WorldCommandTest):
         from world.actors import content
 
         actor = content.ACTORS[actor_id]
-        definition = replace(actor, profiles={"combat": {**actor.profiles["combat"], "hp": hp}})
+        # Keep the declaration valid without changing the existing instance under test.
+        definition = replace(actor, profiles={"combat": {**actor.profiles["combat"], "hp": hp}},
+                             defaults={**actor.defaults, "combat_state": {"hp": hp}})
         return patch.object(content, "ACTORS", {**content.ACTORS, actor_id: definition})
 
     def test_bootstrap_definition_hp_keeps_full_idle_and_scaled_encounters(self):

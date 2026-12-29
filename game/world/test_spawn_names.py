@@ -101,3 +101,16 @@ class SpawnNamesTests(TestCase):
                     else:
                         self.assertTrue(any(group in s and "INTERACTABLES[marker]" in s
                                             and name in s for s in issues), issues)
+
+    def test_supplied_npc_names_are_assembled_without_mutating_runtime(self):
+        from world.content.integrity import errors
+
+        for identity in ("trainer_attack", "supply_shopkeeper"):
+            facilities = deepcopy(INTERACTABLES)
+            original = REGISTRY.actors[identity].name
+            facilities[identity]["name"] = "붕_대"
+            registered = register(DECLARATIONS, facilities, ITEMS, SHOP_CATALOGS, DOORS)
+            for issues in (registered.issues, errors(facilities)):
+                self.assertTrue(any("world:ground_source" in s and f"actor:{identity}" in s
+                                    and "붕_대" in s for s in issues), issues)
+            self.assertEqual(REGISTRY.actors[identity].name, original)
