@@ -164,7 +164,7 @@ class ActorSpawnLifecycleTests(WorldCommandTest):
             actor, = search_tag(identity, category="primal_actor_spawn")
             actor.location = self.rooms["jungle_edge"]
             self.assertIsNone(managed_spawn(actor, spawn.actor_id))
-            self.assertTrue(audit_registered_spawns())
+            self.assertEqual(audit_registered_spawns(), [f"Actor Spawn 위치 이탈: {identity} (#{actor.pk})"])
             self.assertEqual(actor.location, self.rooms["jungle_edge"])
             actor.location = self.rooms[spawn.room_id]
         actor.hp = 0

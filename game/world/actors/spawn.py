@@ -142,11 +142,8 @@ def _unique_tag(obj, identity, category):
     return list(matches.values_list("pk", flat=True).distinct()[:2]) == [obj.pk]
 
 
-def managed_spawn(actor, actor_id):
-    """지정 정의와 유일한 관리 실물의 대응을 확인한다. 비관리 동명 대상은 제외한다."""
+def _registered_identity(actor, actor_id):
     from typeclasses.actors import Actor
-
-    from world.bootstrap import CATEGORY
 
     if not isinstance(actor, Actor) or not actor.pk or actor.actor_id != actor_id:
         return None
@@ -155,15 +152,25 @@ def managed_spawn(actor, actor_id):
     if (not spawn or spawn.actor_id != actor_id or actor_id not in content.ACTORS
             or not _unique_tag(actor, identity, "primal_actor_spawn")):
         return None
+    return spawn
+
+
+def _matches_position(actor, spawn):
+    from world.bootstrap import CATEGORY
+
     room = actor.location
     if not isinstance(room, DefaultRoom) or not isinstance(room.db.zone_id, str):
-        return None
+        return False
     zone = room.db.zone_id
     if zone not in REGISTRY.rooms or not _unique_tag(room, zone, CATEGORY):
-        return None
-    if actor_id in REGISTRY.fixed and (zone != spawn.room_id or actor.home != room):
-        return None
-    return spawn
+        return False
+    return spawn.actor_id not in REGISTRY.fixed or (zone == spawn.room_id and actor.home == room)
+
+
+def managed_spawn(actor, actor_id):
+    """지정 정의와 유일한 관리 실물의 대응을 확인한다. 비관리 동명 대상은 제외한다."""
+    spawn = _registered_identity(actor, actor_id)
+    return spawn if spawn and _matches_position(actor, spawn) else None
 
 
 def _require_fixed_position(actor, spawn):
@@ -189,10 +196,12 @@ def audit_registered_spawns():
     issues = legacy_spawn_issues()
     objects = ObjectDB.objects.filter(db_tags__db_category="primal_actor_spawn").distinct()
     for actor in objects:
-        spawn = managed_spawn(actor, actor.db.actor_id)
+        spawn = _registered_identity(actor, actor.db.actor_id)
         if spawn is None:
-            issues.append(f"Actor Spawn 정체성 불일치 또는 위치 이탈: #{actor.pk}")
+            issues.append(f"Actor Spawn 정체성 불일치: #{actor.pk}")
             continue
         found.add(spawn.id)
+        if not _matches_position(actor, spawn):
+            issues.append(f"Actor Spawn 위치 이탈: {spawn.id} (#{actor.pk})")
     issues.extend(f"Actor Spawn 누락: {spawn_id}" for spawn_id in sorted(content.ACTOR_SPAWNS.keys() - found))
     return issues
