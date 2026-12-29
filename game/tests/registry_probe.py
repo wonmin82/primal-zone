@@ -21,7 +21,7 @@ class RegistryProbe(test_recovery.RecoveryTests):
 
         def count(frame, event, arg):
             if event == "call" and frame.f_code.co_name in {
-                "assemble", "build_catalog", "validate_geometry", "layout", "reconcile_recovery",
+                "assemble", "explore", "ancestors", "build_catalog", "validate_geometry", "layout", "reconcile_recovery",
                 "begin_command_output", "execute_cmd", "move_to", "invoke",
             }:
                 calls[frame.f_code.co_name] += 1
@@ -55,6 +55,8 @@ class RegistryProbe(test_recovery.RecoveryTests):
                 after = player.profile_snapshot()
                 print("COST", command, now, sample, round(elapsed, 3), len(queries), writes(hook_queries),
                       writes(queries) - writes(hook_queries), after["hp"], after["mental"], player.zone, dict(calls))
+                for name in ("assemble", "build_catalog", "validate_geometry", "layout", "explore", "ancestors"):
+                    self.assertEqual(calls[name], 0, name)
                 if command == "남":
                     self.assertEqual(player.zone, "support_3f_c")
                 else:

@@ -146,6 +146,7 @@ NPC를 찾지 못한 `에게` 문장은 원문 전체가 공개된다. 비공개
 
 ```sh
 uv run python scripts/dev.py check
+uv run python scripts/dev.py content-check
 uv run python scripts/dev.py test
 uv run python scripts/dev.py smoke
 uv run python scripts/dev.py reload
@@ -155,6 +156,7 @@ uv run python scripts/dev.py stop
 | 명령 | 역할 |
 | --- | --- |
 | `check` | Ruff로 코드를 검사한다. |
+| `content-check` | DB 없이 등록·지도·임무 동선과 전지 복구를 검사한다. 실패·미완료는 0 이외로 종료한다. |
 | `test` | 순수 규칙과 Evennia 통합 테스트를 실행한다. |
 | `smoke` | 격리 서버·SQLite·fixture 계정으로 실제 WebSocket·scheduler 연결을 빠르게 검사한다. |
 | `reload` | 실행 중인 게임 Server의 코드를 다시 불러온다. Portal listener 설정 변경은 stop/start가 필요하다. |
