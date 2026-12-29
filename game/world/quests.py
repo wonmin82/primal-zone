@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 
-from world.content import QUESTS
+from world.content import ITEMS, QUESTS
+from world.content.validation.quest_effects import permits
 
 
 def progress_defaults():
@@ -53,6 +54,20 @@ def objectives(identity, data, *, report):
                  if role == "object" or (report and role == "hostile"))
 
 
+def investigation_block(identity, flag, target, state, bag, effect):
+    if state[flag]:
+        return effect["repeat"]
+    if not all(state[key] for key in effect.get("requires", ())):
+        return "선행 조사를 먼저 마치세요."
+    for operation in ("hold", "submit", "give"):
+        for item, count in effect.get(operation, {}).items():
+            if not permits(item, ITEMS.get(item), operation, identity, target, count):
+                return "허용되지 않은 조사 물품입니다."
+            if operation != "give" and bag.get(item, 0) < count:
+                return f"{ITEMS[item]['name']} {count}개가 필요합니다."
+    return ""
+
+
 def _pending(identity, data, state, inventory):
     if identity == "deep_jungle":
         if state["gate_open"]:
@@ -62,9 +77,19 @@ def _pending(identity, data, state, inventory):
                 return 2, "수위 표식을 다시 조사해 밀림 신호전지를 확보하세요."
             if not state["watch_marked"]:
                 return 1, "관측소의 관측 표식을 조사하세요."
-    for index, (flag, *_rest) in enumerate(data["steps"]):
-        if not state[flag]:
-            return index, data["hints"][index]
+    blocked = None
+    for index, (flag, target, role, _) in enumerate(data["steps"]):
+        if state[flag]:
+            continue
+        step = index, data["hints"][index]
+        if role != "object" or identity in ("radio_tower", "deep_jungle"):
+            return blocked or step
+        effect = data["investigations"][flag]
+        if not investigation_block(identity, flag, target, state, inventory, effect):
+            return step
+        if blocked is None:
+            blocked = step
+    return blocked
 
 
 def progress(profile, identity):

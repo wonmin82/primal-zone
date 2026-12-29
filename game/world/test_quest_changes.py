@@ -306,7 +306,7 @@ class Decisions(TestCase):
         del effect["submit"], effect["hold"]
         self.register().require_valid()
 
-    def test_independent_actions_and_explicit_prerequisites(self):
+    def two_investigations(self):
         self.prepare()
         steps = list(self.data["steps"])
         steps.insert(2, ("second", "station", "object", "조사"))
@@ -317,8 +317,13 @@ class Decisions(TestCase):
         self.data["investigations"]["second"] = effect
         self.register().require_valid()
         self.profile = rules.new_profile()
+        self.profile["quests"][TOWER]["claimed"] = True
         self.profile["quests"][JUNGLE]["claimed"] = True
         self.apply("extra", "accept", ISSUER)
+        return station, effect
+
+    def test_independent_actions_and_explicit_prerequisites(self):
+        station, effect = self.two_investigations()
         self.assertFalse(self.decide("extra", "inspect", station).allowed)
         del effect["requires"]
         self.register().require_valid()
@@ -327,6 +332,27 @@ class Decisions(TestCase):
         self.apply("extra", "inspect", MARKER)
         self.apply("extra", "kill", BOSS, eligible=True)
         self.apply("extra", "report", ISSUER)
+
+    def test_guidance_prefers_available_investigations_and_preserves_supply_hint(self):
+        station, effect = self.two_investigations()
+        self.data["hints"] = ("수락", "우물에서 물을 구해 표식 조사", "장치 조사", "처치", "보고", "완료")
+        self.data["investigations"]["checked"]["hold"] = {"water": 1}
+        effect["give"] = {"water": 1}
+        self.register().require_valid()
+        self.assertFalse(self.decide("extra", "inspect", MARKER).allowed)
+        self.assertFalse(self.decide("extra", "inspect", station).allowed)
+        self.assertIn("우물", quests.guidance(self.profile))
+        del effect["requires"]
+        self.register().require_valid()
+        before = deepcopy(self.profile)
+        self.assertEqual(quests.guidance(self.profile), "장치 조사")
+        self.assertEqual(quests.progress(self.profile, "extra").step, 2)
+        self.assertEqual(before, self.profile)
+        self.apply("extra", "inspect", station)
+        self.assertEqual(quests.progress(self.profile, "extra").step, 1)
+        self.apply("extra", "inspect", MARKER)
+        self.assertEqual(self.profile["inventory"]["water"], 1)
+        self.assertEqual(quests.guidance(self.profile), "처치")
 
     def test_legacy_registration_preserves_unlock_and_payouts(self):
         for identity, field, value in (

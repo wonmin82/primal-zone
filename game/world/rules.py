@@ -15,7 +15,6 @@ from world.content import (
     SALVAGE_CREDIT_RATE,
     SHOP_CATALOGS,
 )
-from world.content.validation.quest_effects import permits
 from world.progression import ATTRIBUTES, SKILLS
 from world.quests import progress_defaults
 
@@ -867,16 +866,9 @@ def _report(rewards, owned):
 
 
 def _investigate(identity, flag, target, state, bag, effect):
-    if state[flag]:
-        return QuestChange(effect["repeat"])
-    if not all(state[key] for key in effect.get("requires", ())):
-        return QuestChange("선행 조사를 먼저 마치세요.")
-    for operation in ("hold", "submit", "give"):
-        for item, count in effect.get(operation, {}).items():
-            if not permits(item, ITEMS.get(item), operation, identity, target, count):
-                return QuestChange("허용되지 않은 조사 물품입니다.")
-            if operation != "give" and bag.get(item, 0) < count:
-                return QuestChange(f"{ITEMS[item]['name']} {count}개가 필요합니다.")
+    reason = quests.investigation_block(identity, flag, target, state, bag, effect)
+    if reason:
+        return QuestChange(reason)
     return QuestChange(flag=flag, give=tuple(effect.get("give", {}).items()),
                        submit=tuple(effect.get("submit", {}).items()))
 
