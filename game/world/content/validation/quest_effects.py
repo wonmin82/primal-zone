@@ -75,6 +75,10 @@ def investigation_errors(identity, effects, targets, items):
                 yield f"{source}/{key}: 지원하지 않는 조사 효과"
         if not isinstance(row.get("repeat"), str) or not row["repeat"].strip():
             yield f"{source}: 재조사 안내 누락"
+        if isinstance(row.get("give"), Mapping) and isinstance(row.get("submit"), Mapping):
+            for item in row["give"]:
+                if item in row["submit"]:
+                    yield f"{source}/{item}: 같은 물품의 동시 지급·제출은 허용하지 않습니다."
         required = row.get("requires", ())
         earlier = []
         for key in targets:

@@ -119,6 +119,22 @@ class Decisions(TestCase):
         self.assertEqual(quests.guidance(self.profile), view.hint)
         self.assertFalse(state["gate_open"] or state["watch_marked"] or state["road_marked"])
 
+        water = QuestTarget("water_marker", "jungle_road")
+        self.apply(JUNGLE, "inspect", water)
+        self.apply(JUNGLE, "inspect", QuestTarget("watch_marker", "jungle_watch"))
+        self.assertEqual(self.profile["inventory"].pop("jungle_cell"), 1)
+        signal = QuestTarget("signal_device", "jungle_grove")
+        self.assertFalse(self.decide(JUNGLE, "inspect", signal).allowed)
+        self.assertEqual(quests.progress(self.profile, JUNGLE), view)
+        self.apply(JUNGLE, "inspect", water)
+        self.assertFalse(self.decide(JUNGLE, "inspect", water).allowed)
+        self.apply(JUNGLE, "inspect", signal)
+        self.assertEqual(self.profile["inventory"]["jungle_cell"], 0)
+        self.assertTrue(state["gate_open"])
+        self.assertFalse(self.decide(JUNGLE, "inspect", water).allowed)
+        self.assertFalse(self.decide(JUNGLE, "report", GUIDE).allowed)
+        self.assertEqual(quests.progress(self.profile, JUNGLE), view)
+
     def jungle(self, water_first):
         self.assertFalse(quests.progress(self.profile, JUNGLE).listed)
         self.assertFalse(self.decide(JUNGLE, "kill", APEX, eligible=True).allowed)
@@ -267,6 +283,69 @@ class Decisions(TestCase):
             self.assertIn(part, str(issues))
         with self.assertRaises(ValueError):
             self.register().require_valid()
+
+    def test_t36_kill_hint_cannot_precede_required_investigation(self):
+        self.prepare()
+        for key in ("steps", "hints"):
+            rows = list(self.data[key])
+            rows[1], rows[2] = rows[2], rows[1]
+            self.data[key] = rows
+        self.assertIn("처치 전에 조사", str(self.register().issues))
+
+    def test_t36_only_grants_count_as_sources(self):
+        self.prepare()
+        sample = deepcopy(ITEMS["water"])
+        sample.update(tier=1, submit_to=("extra", "marker"))
+        sample["operation_policy"]["submit"] = True
+        self.enterContext(patch.dict(ITEMS, {"sample": sample}))
+        effect = self.data["investigations"]["checked"]
+        effect.update(hold={"sample": 1}, submit={"sample": 1})
+        self.assertIn("sample: 획득 경로", str(self.register().issues))
+        effect["give"] = {"sample": 1}
+        self.assertIn("동시 지급", str(self.register().issues))
+        del effect["submit"], effect["hold"]
+        self.register().require_valid()
+
+    def test_independent_actions_and_explicit_prerequisites(self):
+        self.prepare()
+        steps = list(self.data["steps"])
+        steps.insert(2, ("second", "station", "object", "조사"))
+        self.data.update(steps=steps, hints=("수락", "표식", "장치", "처치", "보고", "완료"))
+        INTERACTABLES["station"] = dict(INTERACTABLES["marker"], name="조사 장치")
+        station = QuestTarget("station", "probe")
+        effect = {"repeat": "완료", "requires": ("checked",)}
+        self.data["investigations"]["second"] = effect
+        self.register().require_valid()
+        self.profile = rules.new_profile()
+        self.profile["quests"][JUNGLE]["claimed"] = True
+        self.apply("extra", "accept", ISSUER)
+        self.assertFalse(self.decide("extra", "inspect", station).allowed)
+        del effect["requires"]
+        self.register().require_valid()
+        self.apply("extra", "inspect", station)
+        self.assertFalse(self.decide("extra", "kill", BOSS, eligible=True).allowed)
+        self.apply("extra", "inspect", MARKER)
+        self.apply("extra", "kill", BOSS, eligible=True)
+        self.apply("extra", "report", ISSUER)
+
+    def test_legacy_registration_preserves_unlock_and_payouts(self):
+        for identity, field, value in (
+            (JUNGLE, "requires", None), (JUNGLE, "requires", (TOWER, "started")),
+            (TOWER, "requires", (JUNGLE, "started")),
+            (JUNGLE, "credential", None), (TOWER, "credential", None),
+            (JUNGLE, "xp", 0), (TOWER, "credits", 0), (TOWER, "items", {"water": 3}),
+            (JUNGLE, "equipment", None), (TOWER, "equipment", "predator_scale_charm"),
+        ):
+            with self.subTest(identity=identity, field=field):
+                regions = deepcopy(DECLARATIONS)
+                quest = regions[1 if identity == TOWER else 2].quests[identity]
+                row = quest if field == "requires" else quest["rewards"]
+                if value is None:
+                    del row[field]
+                else:
+                    row[field] = value
+                issues = register(regions, INTERACTABLES, ITEMS, SHOP_CATALOGS, DOORS).issues
+                self.assertIn(f"quests/{identity}/", str(issues))
 
     def test_t36_valid_rolls(self):
         rng = Random(140)

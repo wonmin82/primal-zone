@@ -53,7 +53,15 @@ def matrix(items, shops, loot, quests):
         add(identity, source)
     add("generator_repair_part", "migration:generator_unfixed")
     for quest, data in quests.items():
-        rewards = data.get("rewards") if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping):
+            continue
+        investigations = data.get("investigations")
+        if isinstance(investigations, Mapping):
+            for flag, row in investigations.items():
+                if isinstance(row, Mapping) and isinstance(row.get("give"), Mapping):
+                    for identity in row["give"]:
+                        add(identity, f"{quest}:{flag}")
+        rewards = data.get("rewards")
         if isinstance(rewards, Mapping):
             add(rewards.get("equipment"), quest + ":final_report")
             add(rewards.get("credential"), quest + ":final_report")

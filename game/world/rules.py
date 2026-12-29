@@ -957,8 +957,10 @@ def quest_change(profile, identity, action, target, *, eligible=False, powered=F
     bag = profile["inventory"]
     if identity == "radio_tower":
         return _tower(profile, flag, state, bag, powered)
-    if not state["started"] or state["claimed"] or not quests.available(profile, identity):
+    if not state["started"] or not quests.available(profile, identity):
         return QuestChange("진행 중인 임무가 아닙니다.")
     if identity == "deep_jungle":
         return _jungle(flag, state, bag)
+    if state["claimed"]:
+        return QuestChange("이미 완료한 임무입니다.")
     return _investigate(identity, flag, facility, state, bag, data["investigations"][flag])
