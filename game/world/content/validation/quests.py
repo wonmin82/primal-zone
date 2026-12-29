@@ -3,6 +3,9 @@
 from collections import defaultdict
 from collections.abc import Mapping
 
+from world.content.interactables import ACTIONS
+from world.content.items import ITEMS
+from world.content.validation.quest_effects import investigation_errors, reward_errors
 from world.dialogue_intents import intents_for
 
 # 기존 서비스가 직접 읽거나 쓰는 저장 키와 실제 제공자만 고정한다.
@@ -24,6 +27,24 @@ LEGACY_BINDINGS = {
         "claimed": ("pathfinder", "npc", "Pathfinder", None),
     },
 }
+
+
+def _legacy_contract(identity, quest):
+    path = f"quests/{identity}"
+    if identity == "radio_tower":
+        amount, credential = 100, "outpost_supply_pass"
+        if "requires" in quest:
+            yield f"{path}/requires: 첫 임무는 선행 조건을 허용하지 않습니다."
+    else:
+        amount, credential = 120, "special_supply_pass"
+        if quest.get("requires") not in (("radio_tower", "claimed"), ["radio_tower", "claimed"]):
+            yield f"{path}/requires: 통신탑 최종 보고가 필요합니다."
+    rewards = quest.get("rewards")
+    if isinstance(rewards, Mapping):
+        expected = {"xp": amount, "credits": amount, "items": {"bandage": 3}, "credential": credential}
+        for key, value in expected.items():
+            if rewards.get(key) != value:
+                yield f"{path}/rewards/{key}: 기존 보고 보상 불일치"
 
 
 def _legacy_errors(identity, steps, interactables):
@@ -116,7 +137,7 @@ def _gate_errors(zone, requirement, flags):
     return issues
 
 
-def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=None):
+def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=None, items=ITEMS):
     issues, flags, requires = [], {}, {}
     spawns, targets = defaultdict(list), defaultdict(list)
     if registry is not None:
@@ -129,6 +150,7 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                     if _text(enemy):
                         spawns[enemy].append(zone)
 
+    owners = {}
     for identity in LEGACY_BINDINGS:
         if identity not in quests:
             issues.append(f"quests/{identity}: 기존 임무 누락")
@@ -143,8 +165,35 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
             requires[identity] = quest["requires"]
         steps = _steps(path, quest, issues)
         issues.extend(_legacy_errors(identity, steps, interactables))
+        for key in quest:
+            if key not in ("name", "steps", "requires", "visible_from_start", "hints",
+                           "rewards", "investigations"):
+                issues.append(f"{path}/{key}: 지원하지 않는 임무 필드")
+        if type(quest.get("visible_from_start", False)) is not bool:
+            issues.append(f"{path}: 공개 조건 형식 오류")
+        objects = {flag: target for _, flag, target, role in steps if role == "object"}
+        if identity in LEGACY_BINDINGS:
+            issues.extend(_legacy_contract(identity, quest))
+            if [step[1] for step in steps] != list(LEGACY_BINDINGS[identity]):
+                issues.append(f"{path}: 기존 단계 순서 불일치")
+            objects = {}
+        issues.extend(investigation_errors(identity, quest.get("investigations", {}), objects, items))
+        issues.extend(reward_errors(identity, quest.get("rewards", {}), items))
         flags[identity] = {flag for _, flag, _, _ in steps}
+        seen_kill = False
         for source, flag, target, role in steps:
+            if role == "hostile":
+                seen_kill = True
+            if role == "object" and seen_kill:
+                issues.append(f"{source}: 처치 전에 조사 단계를 선언해야 합니다.")
+            if role == "npc" and flag not in ("started", "claimed"):
+                issues.append(f"{source}: 중간 NPC 단계는 지원하지 않습니다.")
+            if role == "object" and (flag == "boss_defeated" or target == "supply_cache"):
+                issues.append(f"{source}: 조사 단계와 전용 대상 불일치")
+            if role == "object" or flag == "started":
+                if target in owners:
+                    issues.append(f"{source}: {target} 중복 연결 {owners[target]}")
+                owners[target] = source
             if registry is not None:
                 if fixed is not None and role in ("hostile", "npc"):
                     fixed.add(target)
@@ -171,6 +220,10 @@ def quest_errors(quests, rooms, enemies, interactables, *, registry=None, fixed=
                 intents = {intent.intent_id for intent in intents_for(kind)} if _text(kind) else set()
                 if not {"accept", "report"} <= intents:
                     issues.append(f"{source}: {target}의 수락·보고 역할이 없습니다.")
+            elif identity not in LEGACY_BINDINGS and (
+                    not isinstance(row.get("actions"), (tuple, list)) or "조사" not in row["actions"]
+                    or not _text(row.get("typeclass")) or "조사" not in ACTIONS.get(row["typeclass"], ())):
+                issues.append(f"{source}: {target} 조사 행동 누락")
             elif not row.get("actions"):
                 issues.append(f"{source}: 조사 대상 {target}의 행동이 없습니다.")
 

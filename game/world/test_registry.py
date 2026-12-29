@@ -119,7 +119,8 @@ BASELINE = {
     "ITEMS": (72, "43e173ed42e8ed00989766d854537b3eb0c8c0efabfba9363ded7a21590adac3"),
     "SHOP_CATALOGS": (5, "ea8758adc375560b8f55f4551a27f9a2539f2823d126cec332ae4caa6d78216a"),
     "doors": (2, "4d32de6cd59de25fcdcfbfb63d51870416f356ca1cd06080dff30382ad09c798"),
-    "quests": (2, "f829b708ee0fc37a38148bdaf637a7e14887a6aa6d0d278fa9e62499f9f7e19c"),
+    # Phase 4A adds report rewards without changing saved steps.
+    "quests": (2, "ea1e51156f90017e08865a59efd31c90ad96e127130542648f629ac9acbe3178"),
     "drops": (8, "68005dc07b22c106a0533dac82d6643c00e24eb843f362a45e4e86fcff25dc5a"),
     "spawns": (15, "e0f8d2c88dfc4b56636713f8c2b9eaf7f079d40d4224bef60e52bf5b19db80aa"),
     "sheets": (8, "dedec87a65399f5ace64fbade062f7bde3950bf010f0c2af0a5052ee31f91535"),

@@ -1,14 +1,17 @@
 """Pure gameplay rules: no database, networking or Evennia imports."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 from random import Random
 
-from world import equipment, modifiers, recovery
+from world import equipment, modifiers, quests, recovery
 from world import progression as pg
 from world import text as ft
 from world.content import (
     ENEMIES,
+    INTERACTABLES,
     ITEMS,
+    REGISTRY,
     SALVAGE_CREDIT_RATE,
     SHOP_CATALOGS,
 )
@@ -822,3 +825,134 @@ def skill_state(profile, key):
     rank = skill_rank(profile, key)
     return {"id": key, **data, "rank": rank,
             "can_learn": rank < data["max_rank"] and point_pools(profile)["skill_points"] > 0}
+
+
+@dataclass(frozen=True)
+class QuestTarget:
+    """Facts from the service after checking identity, location and access."""
+
+    definition: str
+    room: str
+    spawn: str | None = None
+
+
+@dataclass(frozen=True)
+class QuestChange:
+    reason: str = ""
+    flag: str | None = None
+    discovery: str | None = None
+    restore_power: bool = False
+    xp: int = 0
+    credits: int = 0
+    give: tuple = ()
+    submit: tuple = ()
+    equipment: str | None = None
+    credential: str | None = None
+
+    @property
+    def allowed(self):
+        return not self.reason
+
+
+def _report(rewards, owned):
+    equipment_id = rewards.get("equipment")
+    credential = rewards.get("credential")
+    return QuestChange(
+        flag="claimed", xp=rewards.get("xp", 0), credits=rewards.get("credits", 0),
+        give=tuple(rewards.get("items", {}).items()),
+        equipment=equipment_id if equipment_id and equipment_id not in owned else None,
+        credential=credential if credential and credential not in owned else None,
+    )
+
+
+def _investigate(identity, flag, target, state, bag, effect):
+    reason = quests.investigation_block(identity, flag, target, state, bag, effect)
+    if reason:
+        return QuestChange(reason)
+    return QuestChange(flag=flag, give=tuple(effect.get("give", {}).items()),
+                       submit=tuple(effect.get("submit", {}).items()))
+
+
+def _tower(profile, flag, state, bag, powered):
+    if flag == "supply_cache":
+        if profile["discoveries"].get(flag):
+            return QuestChange("이미 보급품을 챙겼습니다.")
+        give = [("bandage", 2), ("expedition_tag", 1)]
+        missing = 3 - bag.get("generator_repair_part", 0)
+        if missing > 0 and not state["generator_fixed"]:
+            give.append(("generator_repair_part", missing))
+        return QuestChange(discovery=flag, give=tuple(give))
+    if flag == "record_read":
+        return QuestChange(flag=flag) if not state[flag] else QuestChange("이미 확인한 기록입니다.")
+    if state["generator_fixed"]:
+        return QuestChange("이미 복구했습니다.") if powered else QuestChange(restore_power=True)
+    if not state["started"] or not state["record_read"] or state["claimed"]:
+        return QuestChange("통신탑 임무 수락과 정비기록 확인이 필요합니다.")
+    if bag.get("generator_repair_part", 0) < 3:
+        return QuestChange("정비용 회수부품 3개가 필요합니다.")
+    return QuestChange(flag=flag, restore_power=not powered, xp=50,
+                       submit=(("generator_repair_part", 3),))
+
+
+def _jungle(flag, state, bag):
+    cell = bag.get("jungle_cell", 0)
+    if flag == "road_marked" and not state["gate_open"] and not cell:
+        return QuestChange(flag=flag, give=(("jungle_cell", 1),))
+    if state[flag]:
+        return QuestChange("이미 확인했습니다.")
+    if flag == "gate_open":
+        if not (state["watch_marked"] and state["road_marked"] and cell >= 1):
+            return QuestChange("두 표식과 밀림 신호전지가 필요합니다.")
+        return QuestChange(flag=flag, submit=(("jungle_cell", 1),))
+    return QuestChange(flag=flag)
+
+
+def quest_change(profile, identity, action, target, *, eligible=False, powered=False, owned=()):
+    """Plan one action against validated content. Never apply or persist the result."""
+    data = quests.QUESTS.get(identity)
+    if not data or not isinstance(target, QuestTarget):
+        return QuestChange("임무 또는 대상이 없습니다.")
+    if action != "kill" and profile.get("combat_target"):
+        return QuestChange("전투 중입니다.")
+    state = profile["quests"][identity]
+    if action in ("accept", "report", "kill"):
+        role = "hostile" if action == "kill" else "npc"
+        actor = next((key for _, key, kind, _ in data["steps"] if kind == role), None)
+        matches = REGISTRY.by_actor.get(actor, ())
+        if len(matches) != 1 or target != QuestTarget(actor, matches[0].room_id, matches[0].id):
+            return QuestChange("지정된 담당자 또는 처치 대상이 아닙니다.")
+        if state["claimed"]:
+            return QuestChange("이미 완료한 임무입니다.")
+        if action == "kill":
+            if (eligible is not True or not state["started"] or state["boss_defeated"]
+                    or not all(state[key] for key in quests.objectives(identity, data, report=False))
+                    or (identity not in ("radio_tower", "deep_jungle")
+                        and not quests.available(profile, identity))):
+                return QuestChange("처치 인정 조건을 충족하지 못했습니다.")
+            return QuestChange(flag="boss_defeated")
+        status = quests.progress(profile, identity).status
+        if action == "accept" and status == "available":
+            return QuestChange(flag="started")
+        if action == "report" and status == "reportable":
+            return _report(data.get("rewards", {}), owned)
+        return QuestChange("수락 또는 보고 조건을 확인하세요.")
+
+    if action != "inspect":
+        return QuestChange("지원하지 않는 행동입니다.")
+    facility = target.definition
+    flag = next((key for key, obj, kind, _ in data["steps"]
+                 if kind == "object" and obj == facility), None)
+    if identity == "radio_tower" and facility == "supply_cache":
+        flag = facility
+    if not flag or target.spawn is not None or INTERACTABLES[facility]["room"] != target.room:
+        return QuestChange("지정된 조사 대상이 아닙니다.")
+    bag = profile["inventory"]
+    if identity == "radio_tower":
+        return _tower(profile, flag, state, bag, powered)
+    if not state["started"] or not quests.available(profile, identity):
+        return QuestChange("진행 중인 임무가 아닙니다.")
+    if identity == "deep_jungle":
+        return _jungle(flag, state, bag)
+    if state["claimed"]:
+        return QuestChange("이미 완료한 임무입니다.")
+    return _investigate(identity, flag, facility, state, bag, data["investigations"][flag])

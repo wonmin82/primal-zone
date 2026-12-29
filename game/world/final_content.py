@@ -16,7 +16,7 @@ from world.quests import QUESTS
 
 
 def acquisition_matrix():
-    return acquisition.matrix(ITEMS, SHOP_CATALOGS, LOOT)
+    return acquisition.matrix(ITEMS, SHOP_CATALOGS, LOOT, QUESTS)
 
 
 def package_costs(identity):
@@ -29,7 +29,7 @@ def package_costs(identity):
 
 def errors(*, include_drops=True):
     issues = alias_errors(ITEMS)
-    issues.extend(acquisition.errors(ITEMS, SHOP_CATALOGS, LOOT))
+    issues.extend(acquisition.errors(ITEMS, SHOP_CATALOGS, LOOT, QUESTS))
     for identity, definition in ITEMS.items():
         issues.extend(definition_errors(identity, definition))
         for key in ("value", "purchase_unit_value", "resale_unit_value"):
